@@ -97,7 +97,7 @@ internal sealed class ClipboardWatcher : IDisposable
             }
             catch (COMException)
             {
-                System.Threading.Thread.Sleep(40);
+                // 剪切板被占用：不在 UI 线程 Sleep，直接短重试
             }
             catch
             {

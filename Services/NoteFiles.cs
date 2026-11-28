@@ -18,32 +18,58 @@ public sealed class NoteFiles
         Directory.CreateDirectory(_dir);
     }
 
-    public string PathFor(string noteId) => Path.Combine(_dir, noteId + ".txt");
+    /// <summary>单文档主笔记用「笔记.txt」，记事本标题即为该名。</summary>
+    public string PathFor(string noteId)
+    {
+        var name = string.Equals(noteId, "main", StringComparison.Ordinal)
+            ? "笔记.txt"
+            : noteId + ".txt";
+        return Path.Combine(_dir, name);
+    }
 
     private string LegacyMarkdownPathFor(string noteId) => Path.Combine(_dir, noteId + ".md");
 
-    public string Read(string noteId)
+    private string LegacyIdTxtPathFor(string noteId) => Path.Combine(_dir, noteId + ".txt");
+
+    private void MigrateLegacyPaths(string noteId)
     {
         var path = PathFor(noteId);
-        if (!File.Exists(path))
+        if (File.Exists(path)) return;
+
+        // main.txt → 笔记.txt
+        if (string.Equals(noteId, "main", StringComparison.Ordinal))
         {
-            var legacy = LegacyMarkdownPathFor(noteId);
-            if (!File.Exists(legacy)) return "";
-            try
+            var oldTxt = LegacyIdTxtPathFor(noteId);
+            if (File.Exists(oldTxt))
             {
-                var text = File.ReadAllText(legacy, Encoding.UTF8);
-                // 读到旧 .md 时迁成 .txt，避免两份分叉
-                Write(noteId, text);
-                return text;
+                try { File.Move(oldTxt, path); return; }
+                catch { /* fall through */ }
             }
-            catch { return ""; }
         }
+
+        var legacyMd = LegacyMarkdownPathFor(noteId);
+        if (!File.Exists(legacyMd)) return;
+        try
+        {
+            var text = File.ReadAllText(legacyMd, Encoding.UTF8);
+            File.WriteAllText(path, text, new UTF8Encoding(false));
+            File.Delete(legacyMd);
+        }
+        catch { /* ignore */ }
+    }
+
+    public string Read(string noteId)
+    {
+        MigrateLegacyPaths(noteId);
+        var path = PathFor(noteId);
+        if (!File.Exists(path)) return "";
         try { return File.ReadAllText(path, Encoding.UTF8); }
         catch { return ""; }
     }
 
     public void Write(string noteId, string body)
     {
+        MigrateLegacyPaths(noteId);
         File.WriteAllText(PathFor(noteId), body ?? "", new UTF8Encoding(false));
         try
         {
@@ -52,6 +78,17 @@ public sealed class NoteFiles
                 File.Delete(legacy);
         }
         catch { /* ignore */ }
+        // 主笔记已迁到 笔记.txt 后清掉残留 main.txt
+        if (string.Equals(noteId, "main", StringComparison.Ordinal))
+        {
+            try
+            {
+                var oldTxt = LegacyIdTxtPathFor(noteId);
+                if (File.Exists(oldTxt) && !string.Equals(oldTxt, PathFor(noteId), StringComparison.OrdinalIgnoreCase))
+                    File.Delete(oldTxt);
+            }
+            catch { /* ignore */ }
+        }
     }
 
     public void Delete(string noteId)
@@ -60,6 +97,12 @@ public sealed class NoteFiles
         {
             var path = PathFor(noteId);
             if (File.Exists(path)) File.Delete(path);
+        }
+        catch { /* ignore */ }
+        try
+        {
+            var oldTxt = LegacyIdTxtPathFor(noteId);
+            if (File.Exists(oldTxt)) File.Delete(oldTxt);
         }
         catch { /* ignore */ }
         try

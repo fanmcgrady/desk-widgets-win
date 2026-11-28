@@ -52,6 +52,8 @@ public partial class MainWindow : Window
     private bool _cyberNewsLoading;
     private bool _cyberWebReady;
     private bool _cyberWebNavHooked;
+    private bool _cyberWebTweaksApplied;
+    private bool _cyberWebRetryPending;
     private bool _wereadWebReady;
     private bool _wereadNavigated;
     private Microsoft.Web.WebView2.Wpf.WebView2? _wereadWeb;
@@ -190,6 +192,8 @@ public partial class MainWindow : Window
     private bool _noteWide;
     private DispatcherTimer? _noteSaveTimer;
     private DispatcherTimer? _noteReloadDebounce;
+    private DispatcherTimer? _powerResumeTimer;
+    private bool _powerSuspended;
     // 待办拖拽排序
     private string? _todoDragId;
     private System.Windows.Point _todoDragStart;
@@ -259,6 +263,7 @@ public partial class MainWindow : Window
         LoadNoteWidthPref();
         UpdateNoteWidthButton();
         SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
         _dockScreen = PickDefaultDockScreen();
         // 先装钩子/热键，再直接收起。托盘、左缘、双击 Ctrl 再展开。
         RegisterWakeHotkey();
@@ -310,6 +315,75 @@ public partial class MainWindow : Window
             // 抖动期内先锁停靠屏，EdgeTimer 不换屏、不因坐标乱跳而乱展开
             _dockLockUntilUtc = DateTime.UtcNow.AddSeconds(5);
         });
+    }
+
+    private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+    {
+        // 系统线程回调，切回 UI
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (e.Mode == PowerModes.Suspend)
+                EnterPowerSuspend();
+            else if (e.Mode == PowerModes.Resume)
+                SchedulePowerResume();
+        });
+    }
+
+    private void EnterPowerSuspend()
+    {
+        _powerSuspended = true;
+        _powerResumeTimer?.Stop();
+        try
+        {
+            // 先卸全局钩子，避免醒来时 UI 卡住导致整机键鼠假死
+            UninstallKeyboardHook();
+            _edgeTimer.Stop();
+            _syncTimer.Stop();
+            DesktopBoxRuntime.NotifyPowerSuspend();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private void SchedulePowerResume()
+    {
+        // 合并多次 Resume，等网卡/显示稍稳再恢复
+        _powerResumeTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1.5) };
+        _powerResumeTimer.Stop();
+        _powerResumeTimer.Tick -= OnPowerResumeTick;
+        _powerResumeTimer.Tick += OnPowerResumeTick;
+        _powerResumeTimer.Start();
+        _dockLockUntilUtc = DateTime.UtcNow.AddSeconds(6);
+    }
+
+    private void OnPowerResumeTick(object? sender, EventArgs e)
+    {
+        _powerResumeTimer?.Stop();
+        LeavePowerSuspend();
+    }
+
+    private void LeavePowerSuspend()
+    {
+        if (!_powerSuspended)
+        {
+            // 即使未走到 Suspend 回调，Resume 也做一次轻恢复
+        }
+        _powerSuspended = false;
+        try
+        {
+            InstallKeyboardHook();
+            InstallMouseHook();
+            SyncEdgeTimerInterval();
+            _edgeTimer.Start();
+            _syncTimer.Start();
+            DesktopBoxRuntime.NotifyPowerResume();
+        }
+        catch
+        {
+            // ignore
+        }
     }
 
     private void OnDisplayDebounceTick(object? sender, EventArgs e)
@@ -1447,6 +1521,7 @@ public partial class MainWindow : Window
 
     private void EdgeTimer_Tick(object? sender, EventArgs e)
     {
+        if (_powerSuspended) return;
         SyncEdgeTimerInterval();
         var mouse = WinForms.Control.MousePosition; // 物理像素
         var edgeScreen = ScreenNearLeftEdge(mouse);
@@ -2029,6 +2104,7 @@ public partial class MainWindow : Window
         UnregisterWakeHotkey();
         _noteWatcher?.Dispose();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _edgeTimer.Stop();
         _syncTimer.Stop();
         _mailPollTimer.Stop();
@@ -2037,6 +2113,11 @@ public partial class MainWindow : Window
         {
             _displayDebounce.Stop();
             _displayDebounce.Tick -= OnDisplayDebounceTick;
+        }
+        if (_powerResumeTimer != null)
+        {
+            _powerResumeTimer.Stop();
+            _powerResumeTimer.Tick -= OnPowerResumeTick;
         }
         try { DesktopBoxRuntime.Stop(); } catch { /* ignore */ }
         if (_tray != null)
@@ -2316,9 +2397,26 @@ public partial class MainWindow : Window
         ExitTodoEditMode();
         _tab = TabMode.File;
         StyleTabs();
+        EnsureFencesVisibleForFileTab();
         FenceSettings.ReloadFromDisk();
         FocusFileSearchSoon();
         _ = RunFileSearchAsync();
+    }
+
+    /// <summary>进文件页默认显示桌面围栏（电池下也允许手动拉起）。</summary>
+    private static void EnsureFencesVisibleForFileTab()
+    {
+        try
+        {
+            if (!DesktopBoxRuntime.IsRunning)
+                DesktopBoxRuntime.TryStart(allowOnBattery: true);
+            if (DesktopBoxRuntime.IsRunning)
+                DesktopBoxRuntime.SetPaused(false);
+        }
+        catch
+        {
+            // 围栏失败不挡文件搜索
+        }
     }
 
     private readonly DispatcherTimer _fileSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
@@ -4240,12 +4338,27 @@ public partial class MainWindow : Window
         OpenCyberNewsDetail(favs[idx + 1], dismissFromHot: false);
     }
 
+    private const string CyberBrowserUserAgent =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
     private async Task EnsureCyberWebAsync()
     {
         if (_cyberWebReady && CyberNewsWeb.CoreWebView2 != null) return;
         try
         {
-            await CyberNewsWeb.EnsureCoreWebView2Async();
+            // 独立配置目录 + 桌面 Chrome UA，减少站点对 WebView2/Edge UA 的空响应拦截
+            var dataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DeskWidgets", "CyberWebView2");
+            Directory.CreateDirectory(dataDir);
+            var options = new CoreWebView2EnvironmentOptions(
+                additionalBrowserArguments:
+                $"--user-agent=\"{CyberBrowserUserAgent}\" --disable-features=msSmartScreenProtection");
+            var env = await CoreWebView2Environment.CreateAsync(
+                browserExecutableFolder: null,
+                userDataFolder: dataDir,
+                options: options);
+            await CyberNewsWeb.EnsureCoreWebView2Async(env);
             if (CyberNewsWeb.CoreWebView2 == null) return;
             var settings = CyberNewsWeb.CoreWebView2.Settings;
             settings.AreDefaultContextMenusEnabled = true;
@@ -4263,19 +4376,63 @@ public partial class MainWindow : Window
             {
                 _cyberWebNavHooked = true;
                 CyberNewsWeb.CoreWebView2.NavigationCompleted += CyberWeb_NavigationCompleted;
-                _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
                 try
                 {
-                    await CyberNewsWeb.CoreWebView2.CallDevToolsProtocolMethodAsync(
-                        "Emulation.clearDeviceMetricsOverride", "{}");
+                    CyberNewsWeb.CoreWebView2.ServerCertificateErrorDetected += (_, e) =>
+                    {
+                        // 吊销服务器离线时本机 schannel 常失败，放行以免整页空白
+                        e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
+                    };
                 }
-                catch { /* ignore */ }
+                catch { /* 旧 Runtime 可能无此事件 */ }
+
+                _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
+                await ApplyCyberWebTweaksAsync(CyberNewsWeb.CoreWebView2);
             }
             _cyberWebReady = true;
         }
         catch
         {
-            _cyberWebReady = false;
+            // 自定义环境失败时退回默认初始化
+            try
+            {
+                await CyberNewsWeb.EnsureCoreWebView2Async();
+                if (CyberNewsWeb.CoreWebView2 == null)
+                {
+                    _cyberWebReady = false;
+                    return;
+                }
+                if (!_cyberWebNavHooked)
+                {
+                    _cyberWebNavHooked = true;
+                    CyberNewsWeb.CoreWebView2.NavigationCompleted += CyberWeb_NavigationCompleted;
+                    _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
+                }
+                await ApplyCyberWebTweaksAsync(CyberNewsWeb.CoreWebView2);
+                _cyberWebReady = true;
+            }
+            catch
+            {
+                _cyberWebReady = false;
+            }
+        }
+    }
+
+    private async Task ApplyCyberWebTweaksAsync(CoreWebView2 core)
+    {
+        if (_cyberWebTweaksApplied) return;
+        try
+        {
+            await core.CallDevToolsProtocolMethodAsync(
+                "Network.setUserAgentOverride",
+                JsonSerializer.Serialize(new { userAgent = CyberBrowserUserAgent }));
+            await core.CallDevToolsProtocolMethodAsync(
+                "Emulation.clearDeviceMetricsOverride", "{}");
+            _cyberWebTweaksApplied = true;
+        }
+        catch
+        {
+            // CDP 失败不挡导航
         }
     }
 
@@ -4299,14 +4456,44 @@ public partial class MainWindow : Window
 
             if (e.IsSuccess)
             {
+                _cyberWebRetryPending = false;
                 CyberNewsWebHint.Visibility = Visibility.Collapsed;
                 CyberNewsWeb.Visibility = Visibility.Visible;
+                return;
             }
-            else
+
+            // 空响应 / 连接重置：自动重试一次
+            if (!_cyberWebRetryPending
+                && !string.IsNullOrEmpty(_cyberWebTargetUrl)
+                && e.WebErrorStatus is CoreWebView2WebErrorStatus.ConnectionAborted
+                    or CoreWebView2WebErrorStatus.ConnectionReset
+                    or CoreWebView2WebErrorStatus.UnexpectedError
+                    or CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse
+                    or CoreWebView2WebErrorStatus.Unknown)
             {
-                CyberNewsWebHint.Text = "页面加载失败，可点「浏览器」打开";
+                _cyberWebRetryPending = true;
+                CyberNewsWebHint.Text = "加载失败，正在重试…";
                 CyberNewsWebHint.Visibility = Visibility.Visible;
+                var retryUrl = _cyberWebTargetUrl;
+                _ = Dispatcher.BeginInvoke(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(400);
+                        if (_tab != TabMode.Cyber || CyberNewsWeb.CoreWebView2 is null) return;
+                        if (!string.Equals(_cyberWebTargetUrl, retryUrl, StringComparison.Ordinal))
+                            return;
+                        CyberNewsWeb.CoreWebView2.Navigate(retryUrl!);
+                    }
+                    catch { /* ignore */ }
+                });
+                return;
             }
+
+            _cyberWebRetryPending = false;
+            var reason = e.WebErrorStatus.ToString();
+            CyberNewsWebHint.Text = $"页面加载失败（{reason}），可点「浏览器」打开";
+            CyberNewsWebHint.Visibility = Visibility.Visible;
         }
         catch { /* ignore */ }
     }
@@ -4344,6 +4531,7 @@ public partial class MainWindow : Window
         var epoch = ++_cyberWebNavEpoch;
         var target = url!.Trim();
         _cyberWebTargetUrl = target;
+        _cyberWebRetryPending = false;
 
         try
         {

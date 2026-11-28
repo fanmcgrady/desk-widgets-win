@@ -205,4 +205,18 @@ public static class DesktopBoxRuntime
     public static bool IsAutoSortEnabled => _autoSort?.IsEnabled ?? (LoadConfig().AutoSort?.Enabled ?? false);
 
     public static void PreviewZones() => _main?.PreviewZones(TimeSpan.Zero);
+
+    /// <summary>系统休眠前：停底栏采样。</summary>
+    public static void NotifyPowerSuspend()
+    {
+        try { _main?.SuspendForSleep(); }
+        catch { /* ignore */ }
+    }
+
+    /// <summary>系统恢复后：重摆底栏、重建已挂 Shell。</summary>
+    public static void NotifyPowerResume()
+    {
+        try { _main?.ResumeAfterSleep(); }
+        catch { /* ignore */ }
+    }
 }

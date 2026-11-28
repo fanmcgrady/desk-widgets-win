@@ -75,6 +75,25 @@ public partial class StatsAppBarWindow : Window
         AttachClipboard();
     }
 
+    /// <summary>休眠前：停采样、摘剪切板监听，减轻醒来瞬间的 UI 压力。</summary>
+    public void SuspendForSleep()
+    {
+        if (_closing) return;
+        _stats.SuspendForSleep();
+        _clipboard.Detach();
+    }
+
+    /// <summary>休眠恢复：重挂剪切板、重摆 AppBar、恢复采样。</summary>
+    public void ResumeAfterSleep()
+    {
+        if (_closing) return;
+        if (!IsVisible)
+            Show();
+        RegisterOrReposition();
+        AttachClipboard();
+        _stats.ResumeAfterSleep();
+    }
+
     public void RefreshPosition()
     {
         if (_closing || !IsVisible)

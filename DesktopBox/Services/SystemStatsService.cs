@@ -5,18 +5,24 @@ using System.Windows.Threading;
 
 namespace DesktopBox.Services;
 
-/// <summary>采样 Cursor 用量 / Wi‑Fi / 开机时长。</summary>
+/// <summary>采样 Cursor 用量 / Wi‑Fi / 开机时长。Wi‑Fi 在后台读并限时，避免休眠恢复堵死 UI。</summary>
 internal sealed class SystemStatsService : IDisposable
 {
+    private static readonly TimeSpan WifiReadTimeout = TimeSpan.FromSeconds(2);
+
     private readonly DispatcherTimer _timer;
+    private readonly Dispatcher _dispatcher;
     private bool _started;
+    private bool _suspended;
     private int _tick;
+    private int _wifiBusy;
     private WifiInfo _lastWifi = WifiInfo.Unavailable;
 
     public event EventHandler<SystemStatsSample>? Sampled;
 
     public SystemStatsService()
     {
+        _dispatcher = Dispatcher.CurrentDispatcher;
         _timer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = PowerBudget.StatsInterval
@@ -28,20 +34,42 @@ internal sealed class SystemStatsService : IDisposable
     {
         if (_started) return;
         _started = true;
+        _suspended = false;
         _tick = 0;
         _timer.Interval = PowerBudget.StatsInterval;
         CursorUsageService.Updated -= OnCursorUsageUpdated;
         CursorUsageService.Updated += OnCursorUsageUpdated;
         _ = CursorUsageService.PeekAndRefresh();
         _timer.Start();
-        Tick();
+        PublishSample();
+        QueueWifiRefresh();
     }
 
     public void Stop()
     {
         _timer.Stop();
         _started = false;
+        _suspended = false;
         CursorUsageService.Updated -= OnCursorUsageUpdated;
+    }
+
+    /// <summary>休眠前停表，避免醒来瞬间踩坏网卡 API。</summary>
+    public void SuspendForSleep()
+    {
+        _suspended = true;
+        _timer.Stop();
+    }
+
+    /// <summary>恢复后重新开表；Wi‑Fi 仍走后台。</summary>
+    public void ResumeAfterSleep()
+    {
+        if (!_started)
+            return;
+        _suspended = false;
+        _timer.Interval = PowerBudget.StatsInterval;
+        _timer.Start();
+        PublishSample();
+        QueueWifiRefresh();
     }
 
     public void Dispose()
@@ -52,28 +80,94 @@ internal sealed class SystemStatsService : IDisposable
 
     private void OnCursorUsageUpdated()
     {
-        // 拉取完成立刻刷底栏，不必等 10 秒 Tick
-        var dispatcher = _timer.Dispatcher;
-        if (dispatcher.CheckAccess())
-            Tick();
+        if (_suspended) return;
+        if (_dispatcher.CheckAccess())
+            PublishSample();
         else
-            dispatcher.BeginInvoke(Tick);
+            _dispatcher.BeginInvoke(PublishSample);
     }
 
     private void Tick()
     {
+        if (_suspended || !_started) return;
         try
         {
-            var usage = CursorUsageService.PeekAndRefresh();
+            _ = CursorUsageService.PeekAndRefresh();
             if (_tick++ % PowerBudget.WifiEveryNTicks == 0)
-                _lastWifi = ReadWifiSafe();
-            var uptime = TimeSpan.FromMilliseconds(GetTickCount64());
-            Sampled?.Invoke(this, new SystemStatsSample(usage, _lastWifi, uptime));
+                QueueWifiRefresh();
+            PublishSample();
         }
         catch
         {
             // 状态条采样失败不拖垮宿主
         }
+    }
+
+    private void PublishSample()
+    {
+        if (_suspended) return;
+        try
+        {
+            var usage = CursorUsageService.Cached;
+            var uptime = TimeSpan.FromMilliseconds(GetTickCount64());
+            Sampled?.Invoke(this, new SystemStatsSample(usage, _lastWifi, uptime));
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private void QueueWifiRefresh()
+    {
+        if (_suspended) return;
+        if (Interlocked.CompareExchange(ref _wifiBusy, 1, 0) != 0)
+            return;
+
+        _ = Task.Run(() =>
+        {
+            WifiInfo wifi;
+            try
+            {
+                wifi = ReadWifiWithTimeout();
+            }
+            catch
+            {
+                wifi = _lastWifi.HasAdapterOrLink ? _lastWifi : WifiInfo.Unavailable;
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _wifiBusy, 0);
+            }
+
+            _lastWifi = wifi;
+            if (_suspended) return;
+            try
+            {
+                _dispatcher.BeginInvoke(PublishSample);
+            }
+            catch
+            {
+                // dispatcher 已关
+            }
+        });
+    }
+
+    private WifiInfo ReadWifiWithTimeout()
+    {
+        try
+        {
+            var task = Task.Run(ReadWifiSafe);
+            if (task.Wait(WifiReadTimeout))
+                return task.Result;
+        }
+        catch
+        {
+            // ignore
+        }
+
+        // 超时：保留上次结果，避免底栏闪成「无网卡」
+        return _lastWifi.HasAdapterOrLink ? _lastWifi : WifiInfo.Unavailable;
     }
 
     private static WifiInfo ReadWifiSafe()

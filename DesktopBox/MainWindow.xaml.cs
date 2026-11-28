@@ -228,6 +228,37 @@ public partial class MainWindow : Window
             z.Reload();
     }
 
+    /// <summary>休眠前停底栏采样。</summary>
+    public void SuspendForSleep()
+    {
+        if (_closing) return;
+        _statsBar?.SuspendForSleep();
+    }
+
+    /// <summary>休眠恢复：重摆底栏、重建已创建的 Shell 视图（COM 在休眠后常僵死）。</summary>
+    public void ResumeAfterSleep()
+    {
+        if (_closing || _paused) return;
+        try
+        {
+            _statsBar?.ResumeAfterSleep();
+            FitPrimaryScreen(force: true);
+            SyncZOrder(force: true);
+            foreach (var z in _zones.Values)
+            {
+                // 只重建已经挂过的区，避免三区同时冷启动
+                if (!z.TryGetShellHost(out var host) || host is null)
+                    continue;
+                z.DisposeService();
+                z.Reload();
+            }
+        }
+        catch
+        {
+            // 恢复失败不拖垮宿主
+        }
+    }
+
     private void QueueSyncZOrder()
     {
         if (_paused || !CanTouchWindow)
