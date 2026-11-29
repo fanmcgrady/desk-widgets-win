@@ -275,12 +275,12 @@ public partial class MainWindow : Window
         // 不启动邮件/网安后台轮询；进对应页签时再拉
         UpdateCyberBadge();
 
-        // 默认启动桌面围栏（电池下仍跳过）；托盘/设置可关
+        // 默认启动桌面围栏（含电池）；托盘/设置可关
         Dispatcher.BeginInvoke(() =>
         {
             try
             {
-                if (!DesktopBoxRuntime.TryStart())
+                if (!DesktopBoxRuntime.TryStart(allowOnBattery: true))
                     System.Diagnostics.Debug.WriteLine("DesktopBoxRuntime: skipped or mutex busy");
                 FenceSettings.ReloadFromDisk();
             }
