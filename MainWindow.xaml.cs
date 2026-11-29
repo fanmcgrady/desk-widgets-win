@@ -52,8 +52,6 @@ public partial class MainWindow : Window
     private bool _cyberNewsLoading;
     private bool _cyberWebReady;
     private bool _cyberWebNavHooked;
-    private bool _cyberWebTweaksApplied;
-    private bool _cyberWebRetryPending;
     private bool _wereadWebReady;
     private bool _wereadNavigated;
     private Microsoft.Web.WebView2.Wpf.WebView2? _wereadWeb;
@@ -366,10 +364,6 @@ public partial class MainWindow : Window
 
     private void LeavePowerSuspend()
     {
-        if (!_powerSuspended)
-        {
-            // 即使未走到 Suspend 回调，Resume 也做一次轻恢复
-        }
         _powerSuspended = false;
         try
         {
@@ -4338,27 +4332,12 @@ public partial class MainWindow : Window
         OpenCyberNewsDetail(favs[idx + 1], dismissFromHot: false);
     }
 
-    private const string CyberBrowserUserAgent =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
-
     private async Task EnsureCyberWebAsync()
     {
         if (_cyberWebReady && CyberNewsWeb.CoreWebView2 != null) return;
         try
         {
-            // 独立配置目录 + 桌面 Chrome UA，减少站点对 WebView2/Edge UA 的空响应拦截
-            var dataDir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DeskWidgets", "CyberWebView2");
-            Directory.CreateDirectory(dataDir);
-            var options = new CoreWebView2EnvironmentOptions(
-                additionalBrowserArguments:
-                $"--user-agent=\"{CyberBrowserUserAgent}\" --disable-features=msSmartScreenProtection");
-            var env = await CoreWebView2Environment.CreateAsync(
-                browserExecutableFolder: null,
-                userDataFolder: dataDir,
-                options: options);
-            await CyberNewsWeb.EnsureCoreWebView2Async(env);
+            await CyberNewsWeb.EnsureCoreWebView2Async();
             if (CyberNewsWeb.CoreWebView2 == null) return;
             var settings = CyberNewsWeb.CoreWebView2.Settings;
             settings.AreDefaultContextMenusEnabled = true;
@@ -4376,63 +4355,19 @@ public partial class MainWindow : Window
             {
                 _cyberWebNavHooked = true;
                 CyberNewsWeb.CoreWebView2.NavigationCompleted += CyberWeb_NavigationCompleted;
+                _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
                 try
                 {
-                    CyberNewsWeb.CoreWebView2.ServerCertificateErrorDetected += (_, e) =>
-                    {
-                        // 吊销服务器离线时本机 schannel 常失败，放行以免整页空白
-                        e.Action = CoreWebView2ServerCertificateErrorAction.AlwaysAllow;
-                    };
+                    await CyberNewsWeb.CoreWebView2.CallDevToolsProtocolMethodAsync(
+                        "Emulation.clearDeviceMetricsOverride", "{}");
                 }
-                catch { /* 旧 Runtime 可能无此事件 */ }
-
-                _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
-                await ApplyCyberWebTweaksAsync(CyberNewsWeb.CoreWebView2);
+                catch { /* ignore */ }
             }
             _cyberWebReady = true;
         }
         catch
         {
-            // 自定义环境失败时退回默认初始化
-            try
-            {
-                await CyberNewsWeb.EnsureCoreWebView2Async();
-                if (CyberNewsWeb.CoreWebView2 == null)
-                {
-                    _cyberWebReady = false;
-                    return;
-                }
-                if (!_cyberWebNavHooked)
-                {
-                    _cyberWebNavHooked = true;
-                    CyberNewsWeb.CoreWebView2.NavigationCompleted += CyberWeb_NavigationCompleted;
-                    _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
-                }
-                await ApplyCyberWebTweaksAsync(CyberNewsWeb.CoreWebView2);
-                _cyberWebReady = true;
-            }
-            catch
-            {
-                _cyberWebReady = false;
-            }
-        }
-    }
-
-    private async Task ApplyCyberWebTweaksAsync(CoreWebView2 core)
-    {
-        if (_cyberWebTweaksApplied) return;
-        try
-        {
-            await core.CallDevToolsProtocolMethodAsync(
-                "Network.setUserAgentOverride",
-                JsonSerializer.Serialize(new { userAgent = CyberBrowserUserAgent }));
-            await core.CallDevToolsProtocolMethodAsync(
-                "Emulation.clearDeviceMetricsOverride", "{}");
-            _cyberWebTweaksApplied = true;
-        }
-        catch
-        {
-            // CDP 失败不挡导航
+            _cyberWebReady = false;
         }
     }
 
@@ -4456,44 +4391,14 @@ public partial class MainWindow : Window
 
             if (e.IsSuccess)
             {
-                _cyberWebRetryPending = false;
                 CyberNewsWebHint.Visibility = Visibility.Collapsed;
                 CyberNewsWeb.Visibility = Visibility.Visible;
-                return;
             }
-
-            // 空响应 / 连接重置：自动重试一次
-            if (!_cyberWebRetryPending
-                && !string.IsNullOrEmpty(_cyberWebTargetUrl)
-                && e.WebErrorStatus is CoreWebView2WebErrorStatus.ConnectionAborted
-                    or CoreWebView2WebErrorStatus.ConnectionReset
-                    or CoreWebView2WebErrorStatus.UnexpectedError
-                    or CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse
-                    or CoreWebView2WebErrorStatus.Unknown)
+            else
             {
-                _cyberWebRetryPending = true;
-                CyberNewsWebHint.Text = "加载失败，正在重试…";
+                CyberNewsWebHint.Text = "页面加载失败，可点「浏览器」打开";
                 CyberNewsWebHint.Visibility = Visibility.Visible;
-                var retryUrl = _cyberWebTargetUrl;
-                _ = Dispatcher.BeginInvoke(async () =>
-                {
-                    try
-                    {
-                        await Task.Delay(400);
-                        if (_tab != TabMode.Cyber || CyberNewsWeb.CoreWebView2 is null) return;
-                        if (!string.Equals(_cyberWebTargetUrl, retryUrl, StringComparison.Ordinal))
-                            return;
-                        CyberNewsWeb.CoreWebView2.Navigate(retryUrl!);
-                    }
-                    catch { /* ignore */ }
-                });
-                return;
             }
-
-            _cyberWebRetryPending = false;
-            var reason = e.WebErrorStatus.ToString();
-            CyberNewsWebHint.Text = $"页面加载失败（{reason}），可点「浏览器」打开";
-            CyberNewsWebHint.Visibility = Visibility.Visible;
         }
         catch { /* ignore */ }
     }
@@ -4531,7 +4436,6 @@ public partial class MainWindow : Window
         var epoch = ++_cyberWebNavEpoch;
         var target = url!.Trim();
         _cyberWebTargetUrl = target;
-        _cyberWebRetryPending = false;
 
         try
         {
