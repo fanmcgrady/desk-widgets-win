@@ -32,8 +32,8 @@ public partial class MainWindow : Window
     private const double PanelWidthDip = 320;
     /// <summary>笔记加宽 / 邮件详情·写信；网安/读书满屏时也作下限参考。</summary>
     private const double PanelWidthMailDip = 560;
-    /// <summary>文件搜索页：路径较长，比默认窄栏更宽。</summary>
-    private const double PanelWidthFileDip = 480;
+    /// <summary>文件搜索页：路径较长，与邮件宽栏同宽。</summary>
+    private const double PanelWidthFileDip = 560;
     private const string WereadHomeUrl = "https://weread.qq.com/";
     private const int EdgeHitDip = 12;
     /// <summary>贴边需停留多久才展开，减少路过/滚轮时误触。</summary>
@@ -115,9 +115,9 @@ public partial class MainWindow : Window
     private int _fileFocusTicks;
     private bool _fileFocusBusy;
 
-    // 全局唤醒：连按两下 Ctrl；消失：Esc；文件：Alt+空格；大模型：Ctrl+空格；展开时 Ctrl+1..7 用 RegisterHotKey
+    // 全局唤醒：连按两下 Ctrl；消失：Esc；文件：Alt+空格；大模型：Ctrl+空格；展开时 Alt+1..7 用 RegisterHotKey
     private const int HotkeyIdTabBase = 0xD510; // +1..+7
-    private const uint ModControl = 0x0002;
+    private const uint ModAlt = 0x0001;
     private const uint ModNoRepeat = 0x4000;
     private const uint WmHotkey = 0x0312;
     private const int WmWindowPosChanging = 0x0046;
@@ -703,7 +703,7 @@ public partial class MainWindow : Window
         Topmost = true;
         RegisterTabHotkeys();
         SyncEdgeTimerInterval();
-        // 首次/每次展开都清输入焦点，保证 Ctrl+数字走热键而不是进 NoteEdit
+        // 首次/每次展开都清输入焦点，保证 Alt+数字走热键而不是进 NoteEdit
         ScheduleShellFocusReclaim();
     }
 
@@ -908,7 +908,7 @@ public partial class MainWindow : Window
 
     /// <summary>
     /// 键盘钩子约定：
-    /// - 侧栏展开且本窗（含 WebView 子 HWND）在前台：Esc 收起 / Ctrl+1..6 / F1 / 网安←→↑↓空格 由钩子吞掉并处理
+    /// - 侧栏展开且本窗（含 WebView 子 HWND）在前台：Esc 收起 / Alt+1..7 / F1 / 网安←→↑↓空格 由钩子吞掉并处理
     ///   （PreviewKeyDown 仅作钩子未装上时的后备）
     /// - 全局：Ctrl 连按两下唤醒侧栏；Alt+空格打开文件；Ctrl+空格打开大模型
     /// </summary>
@@ -961,11 +961,7 @@ public partial class MainWindow : Window
             var isShift = IsShiftVk(info.VkCode);
 
             if (down && ourFg && !isShift && TryHandleInAppHotkeyFromHook(info.VkCode))
-            {
-                if (_ctrlHeld)
-                    _ctrlChorded = true;
                 return (IntPtr)1;
-            }
 
             // 展开中但前台判定失败（文件搜索切走焦点等）：Esc 仍收起。
             // 文件页切到别的程序时不吞键；仍在本侧栏面板上则吞掉，避免把 Esc 送给别的窗。
@@ -980,7 +976,7 @@ public partial class MainWindow : Window
             }
 
             // 双击 Ctrl → 唤醒。不吞键。低级钩子给出的是左右 Ctrl。
-            // 按住 Ctrl 再按别的键（复制、保存）不算连按。
+            // 按住 Ctrl 再按别的键（复制、保存、空格）不算连按。
             var sideCtrl = info.VkCode is VkLControl or VkRControl;
             if (sideCtrl && (info.Flags & LlKhfInjected) == 0)
             {
@@ -1042,8 +1038,8 @@ public partial class MainWindow : Window
 
     private static bool IsAltDown() =>
         (GetAsyncKeyState((int)VkMenu) & 0x8000) != 0
-        || (GetAsyncKeyState(0xA4) & 0x8000) != 0
-        || (GetAsyncKeyState(0xA5) & 0x8000) != 0;
+        || (GetAsyncKeyState(0xA4 /* VK_LMENU */) & 0x8000) != 0
+        || (GetAsyncKeyState(0xA5 /* VK_RMENU */) & 0x8000) != 0;
 
     private static bool IsCtrlDown() =>
         (GetAsyncKeyState((int)VkControl) & 0x8000) != 0;
@@ -1051,11 +1047,10 @@ public partial class MainWindow : Window
     private static bool IsShiftDown() =>
         (GetAsyncKeyState((int)VkShift) & 0x8000) != 0;
 
-    /// <summary>钩子层：Esc / F1 / 网安←→↑↓空格；Ctrl+1..6 在热键未注册时作后备。</summary>
+    /// <summary>钩子层：Esc / F1 / 网安←→↑↓空格；Alt+1..7 在热键未注册时作后备。</summary>
     private bool TryHandleInAppHotkeyFromHook(uint vk)
     {
-        var altDown = (GetAsyncKeyState((int)VkMenu) & 0x8000) != 0
-                      || (_lastHookFlags & LlKhfAltDown) != 0;
+        var altDown = IsAltDown() || (_lastHookFlags & LlKhfAltDown) != 0;
         var ctrlDown = (GetAsyncKeyState((int)VkControl) & 0x8000) != 0;
         var shiftDown = (GetAsyncKeyState((int)VkShift) & 0x8000) != 0;
 
@@ -1116,8 +1111,8 @@ public partial class MainWindow : Window
             return true;
         }
 
-        // Ctrl+1..7：优先 RegisterHotKey（展开且前台）；未注册时钩子兜底。小键盘热键未登记，仍走钩子。
-        if (!ctrlDown || altDown || shiftDown) return false;
+        // Alt+1..7：优先 RegisterHotKey（展开且前台）；未注册时钩子兜底。小键盘热键未登记，仍走钩子。
+        if (!altDown || ctrlDown || shiftDown) return false;
         var numpad = vk is 0x61 or 0x62 or 0x63 or 0x64 or 0x65 or 0x66 or 0x67;
         if (_tabHotkeysRegistered && !numpad) return false;
         var digit = vk switch
@@ -1136,7 +1131,7 @@ public partial class MainWindow : Window
         return true;
     }
 
-    /// <summary>Ctrl+1..7 / 钩子数字键共用。</summary>
+    /// <summary>Alt+1..7 / 钩子数字键共用。</summary>
     private bool TrySwitchTabByNumber(int digit) => digit switch
     {
         1 => InvokeTabClick(TabNote_Click),
@@ -1447,7 +1442,7 @@ public partial class MainWindow : Window
             _edgeTimer.Interval = want;
     }
 
-    /// <summary>仅在侧栏展开且前台时注册，避免全局抢走其它程序的 Ctrl+数字。</summary>
+    /// <summary>仅在侧栏展开且前台时注册，避免全局抢走其它程序的 Alt+数字。</summary>
     private void RegisterTabHotkeys()
     {
         if (_tabHotkeysRegistered || !_expanded) return;
@@ -1458,8 +1453,8 @@ public partial class MainWindow : Window
         {
             var id = HotkeyIdTabBase + i;
             var vk = (uint)(0x30 + i); // '1'..'7'
-            if (!RegisterHotKey(hwnd, id, ModControl | ModNoRepeat, vk)
-                && !RegisterHotKey(hwnd, id, ModControl, vk))
+            if (!RegisterHotKey(hwnd, id, ModAlt | ModNoRepeat, vk)
+                && !RegisterHotKey(hwnd, id, ModAlt, vk))
                 ok = false;
         }
         _tabHotkeysRegistered = ok;
@@ -1655,9 +1650,9 @@ public partial class MainWindow : Window
             return;
         }
 
-        // Ctrl+1..7：钩子未装上时的后备
-        if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control
-            && (Keyboard.Modifiers & (ModifierKeys.Alt | ModifierKeys.Shift)) == ModifierKeys.None)
+        // Alt+1..7：钩子未装上时的后备
+        if ((Keyboard.Modifiers & ModifierKeys.Alt) == ModifierKeys.Alt
+            && (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Shift)) == ModifierKeys.None)
         {
             var digit = key switch
             {
@@ -2379,7 +2374,7 @@ public partial class MainWindow : Window
         ExitTodoEditMode();
         _tab = TabMode.Agent;
         StyleTabs();
-        // 先占住焦点。Ctrl+5 随后会收回壳层焦点；时间线加载完还会再抢一次。
+        // 先占住焦点。Alt+5 随后会收回壳层焦点；时间线加载完还会再抢一次。
         FocusAgentInputSoon();
         _ = EnterAgentTabAsync();
     }
