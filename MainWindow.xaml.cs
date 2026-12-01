@@ -598,8 +598,8 @@ public partial class MainWindow : Window
     private double ActivePanelWidthDip => _tab switch
     {
         TabMode.Cyber or TabMode.Read => WideReadingWidthDip(),
-        // 邮件详情 / 写信略宽；笔记可选手动加宽；文件页单独加宽
-        TabMode.Mail when _mailView is MailView.Read or MailView.Compose => PanelWidthMailDip,
+        // 邮件整页加宽；笔记可选手动加宽；文件页同宽
+        TabMode.Mail => PanelWidthMailDip,
         TabMode.Note when _noteWide => PanelWidthMailDip,
         TabMode.File => PanelWidthFileDip,
         _ => PanelWidthDip,
