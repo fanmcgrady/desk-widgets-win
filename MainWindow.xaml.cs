@@ -1918,7 +1918,7 @@ public partial class MainWindow : Window
         _tray.DoubleClick += (_, _) => Dispatcher.Invoke(ExpandFromTray);
     }
 
-    /// <summary>工作区托盘图标：2×2 分格（笔记/待办/邮件/热点），Accent #0078D4。</summary>
+    /// <summary>工作区托盘图标：2×2 分格，黑绿启动风。</summary>
     private static DrawingIcon CreateTrayIcon()
     {
         var bmp = new System.Drawing.Bitmap(32, 32);
@@ -1928,9 +1928,9 @@ public partial class MainWindow : Window
             g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
             g.Clear(DrawingColor.Transparent);
 
-            var soft = DrawingColor.FromArgb(222, 236, 249);   // AccentSoft
-            var accent = DrawingColor.FromArgb(0, 120, 212);   // Accent
-            var tile = DrawingColor.FromArgb(230, 255, 255, 255);
+            var soft = DrawingColor.FromArgb(0x33, 0x00, 0xFF, 0x66);
+            var accent = DrawingColor.FromArgb(0x00, 0xFF, 0x66);
+            var tile = DrawingColor.FromArgb(0xE6, 0x00, 0x1A, 0x0A);
 
             using (var softBrush = new System.Drawing.SolidBrush(soft))
                 FillRoundRect(g, softBrush, 1, 1, 30, 30, 8);
@@ -1946,7 +1946,7 @@ public partial class MainWindow : Window
                 g.FillRectangle(cell, 17, 9, 6, 6);
                 g.FillRectangle(cell, 9, 17, 6, 6);
             }
-            using (var highlight = new System.Drawing.SolidBrush(DrawingColor.White))
+            using (var highlight = new System.Drawing.SolidBrush(DrawingColor.FromArgb(0x00, 0x1A, 0x0A)))
                 g.FillRectangle(highlight, 17, 17, 6, 6);
         }
 
@@ -1979,20 +1979,20 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", CharSet = CharSet.Auto)]
     private static extern bool DestroyIcon(IntPtr handle);
 
-    /// <summary>与 App.xaml 主界面色板对齐：Panel / Fg / Accent / AccentSoft / Line。</summary>
+    /// <summary>与 App.xaml 主界面色板对齐：黑绿半透明启动风。</summary>
     private static class TrayTheme
     {
-        public static readonly DrawingColor Panel = DrawingColor.White;                         // Panel #FFFFFF
-        public static readonly DrawingColor Fg = DrawingColor.FromArgb(0x1C, 0x1B, 0x1F);      // Fg
-        public static readonly DrawingColor Muted = DrawingColor.FromArgb(0x60, 0x5E, 0x5C);   // Muted
-        public static readonly DrawingColor Accent = DrawingColor.FromArgb(0x00, 0x78, 0xD4);  // Accent
-        public static readonly DrawingColor AccentSoft = DrawingColor.FromArgb(0xDE, 0xEC, 0xF9);
-        public static readonly DrawingColor Hover = DrawingColor.FromArgb(0x14, 0x00, 0x78, 0xD4); // Hover
-        public static readonly DrawingColor Line = DrawingColor.FromArgb(0x1F, 0x00, 0x00, 0x00);
-        public static readonly DrawingColor Border = DrawingColor.FromArgb(0x28, 0x00, 0x00, 0x00);
+        public static readonly DrawingColor Panel = DrawingColor.FromArgb(0x12, 0x12, 0x12);
+        public static readonly DrawingColor Fg = DrawingColor.FromArgb(0x00, 0xFF, 0x66);
+        public static readonly DrawingColor Muted = DrawingColor.FromArgb(0x8A, 0x8A, 0x8A);
+        public static readonly DrawingColor Accent = DrawingColor.FromArgb(0x00, 0xFF, 0x66);
+        public static readonly DrawingColor AccentSoft = DrawingColor.FromArgb(0x33, 0x00, 0xFF, 0x66);
+        public static readonly DrawingColor Hover = DrawingColor.FromArgb(0x22, 0x00, 0xFF, 0x66);
+        public static readonly DrawingColor Line = DrawingColor.FromArgb(0x33, 0x00, 0xFF, 0x66);
+        public static readonly DrawingColor Border = DrawingColor.FromArgb(0x44, 0x00, 0xFF, 0x66);
     }
 
-    /// <summary>托盘菜单：白底、微软蓝悬停/勾选，贴近侧栏观感。</summary>
+    /// <summary>托盘菜单：黑底绿字，贴近启动窗观感。</summary>
     private sealed class TrayMenuRenderer : WinForms.ToolStripProfessionalRenderer
     {
         public TrayMenuRenderer() : base(new TrayColorTable())
@@ -2204,7 +2204,7 @@ public partial class MainWindow : Window
             }
             else if (isSel)
             {
-                numFg = MediaBrushes.White;
+                numFg = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A));
                 chipBg = accent;
             }
             else if (isToday)
@@ -2417,9 +2417,9 @@ public partial class MainWindow : Window
     private string _fileSearchedText = "";
     private List<EverythingHit> _fileHits = new();
     private readonly List<DockPanel> _fileRows = new();
-    private static readonly SolidColorBrush FileSelectedBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xD6, 0xE8, 0xFF));
-    private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xC9, 0x8A, 0x00));
-    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x6B, 0x6B, 0x6B));
+    private static readonly SolidColorBrush FileSelectedBrush = FreezeBrush(System.Windows.Media.Color.FromArgb(0x33, 0x00, 0xFF, 0x66));
+    private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66));
+    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x8A, 0x8A, 0x8A));
     private static readonly System.Windows.Media.FontFamily FileGlyphFont =
         new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
@@ -2711,7 +2711,7 @@ public partial class MainWindow : Window
                 _wereadWeb = new Microsoft.Web.WebView2.Wpf.WebView2
                 {
                     Visibility = Visibility.Collapsed,
-                    DefaultBackgroundColor = System.Drawing.Color.White
+                    DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x12, 0x12, 0x12)
                 };
                 WereadWebHost.Children.Add(_wereadWeb);
             }
@@ -4866,7 +4866,7 @@ public partial class MainWindow : Window
             ? new TextBlock
             {
                 Text = "✓",
-                Foreground = MediaBrushes.White,
+                Foreground = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A)),
                 FontSize = 9,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = WpfHorizontalAlignment.Center,
@@ -5028,7 +5028,7 @@ public partial class MainWindow : Window
             Height = 18,
             CornerRadius = new CornerRadius(4),
             BorderThickness = new Thickness(1.5),
-            BorderBrush = todo.Done ? accent : new SolidColorBrush(MediaColor.FromArgb(0x70, 0, 0, 0)),
+            BorderBrush = todo.Done ? accent : muted,
             Background = todo.Done ? accent : MediaBrushes.Transparent,
             Cursor = WpfCursors.Hand,
             Tag = "nodrag:" + todo.Id,
@@ -5037,7 +5037,7 @@ public partial class MainWindow : Window
                 ? new TextBlock
                 {
                     Text = "✓",
-                    Foreground = MediaBrushes.White,
+                    Foreground = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A)),
                     FontSize = 11,
                     FontWeight = FontWeights.SemiBold,
                     HorizontalAlignment = WpfHorizontalAlignment.Center,
