@@ -3,11 +3,12 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              Background="Transparent"
              PreviewMouseLeftButtonDown="OnPreviewMouseLeftButtonDown">
+  <!-- 黑绿启动风；宿主窗不能 AllowsTransparency（HwndHost），故用实色底板 -->
   <Border x:Name="Frame"
           CornerRadius="0"
           BorderThickness="1"
-          BorderBrush="#40B0B0B0"
-          Background="White"
+          BorderBrush="#4400FF66"
+          Background="#FF121212"
           ClipToBounds="True"
           SnapsToDevicePixels="True"
           UseLayoutRounding="True">
@@ -19,16 +20,16 @@
 
       <Border x:Name="TitleBar"
               Grid.Row="0"
-              Background="White"
-              BorderBrush="#14000000"
+              Background="#FF0A0A0A"
+              BorderBrush="#3300FF66"
               BorderThickness="0,0,0,1"
               Padding="8,3,8,2"
               MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
         <TextBlock x:Name="TitleText"
                    FontSize="13"
                    FontWeight="Normal"
-                   FontFamily="Microsoft YaHei"
-                   Foreground="#FF5C5C5C"
+                   FontFamily="Cascadia Mono, Consolas, Microsoft YaHei UI"
+                   Foreground="#FF00FF66"
                    TextAlignment="Left"
                    TextTrimming="CharacterEllipsis" />
       </Border>
@@ -36,7 +37,7 @@
       <Grid x:Name="ShellHostContainer"
             Grid.Row="1"
             Margin="0"
-            Background="White" />
+            Background="#FF121212" />
     </Grid>
   </Border>
 </UserControl>

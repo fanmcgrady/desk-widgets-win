@@ -86,7 +86,9 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
             Width = 48,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Foreground = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66))
         };
 
         var pathBox = new WpfTextBox
@@ -97,13 +99,15 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
             Padding = new Thickness(6, 1, 6, 1),
             VerticalContentAlignment = VerticalAlignment.Center,
             BorderThickness = new Thickness(0),
-            Background = System.Windows.Media.Brushes.Transparent
+            Background = System.Windows.Media.Brushes.Transparent,
+            Foreground = System.Windows.Media.Brushes.White,
+            CaretBrush = System.Windows.Media.Brushes.White
         };
 
         var pathBorder = new Border
         {
             Background = new System.Windows.Media.SolidColorBrush(
-                System.Windows.Media.Color.FromArgb(0x08, 0, 0, 0)),
+                System.Windows.Media.Color.FromArgb(0x33, 0x00, 0xFF, 0x66)),
             CornerRadius = new CornerRadius(5),
             Child = pathBox,
             Margin = new Thickness(0, 0, 2, 0)
@@ -143,7 +147,7 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
             Cursor = System.Windows.Input.Cursors.Hand,
             ToolTip = "打开文件夹",
             Foreground = new System.Windows.Media.SolidColorBrush(
-                System.Windows.Media.Color.FromRgb(0x00, 0x78, 0xD4))
+                System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66))
         };
         open.Click += (_, _) =>
         {

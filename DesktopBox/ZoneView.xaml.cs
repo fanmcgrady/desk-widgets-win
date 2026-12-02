@@ -11,8 +11,8 @@ namespace DesktopBox;
 
 public partial class ZoneView : System.Windows.Controls.UserControl
 {
-    private static readonly SolidColorBrush TitleEnglishBrush = CreateFrozenBrush(0x99, 0x99, 0x99);
-    private static readonly SolidColorBrush TitlePathBrush = CreateFrozenBrush(0x88, 0x88, 0x88);
+    private static readonly SolidColorBrush TitleEnglishBrush = CreateFrozenBrush(0x8A, 0x8A, 0x8A);
+    private static readonly SolidColorBrush TitlePathBrush = CreateFrozenBrush(0x1F, 0x8F, 0x45);
 
     private ZoneConfig? _zone;
     private string _dropMode = "move";

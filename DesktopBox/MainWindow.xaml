@@ -4,14 +4,14 @@
         Title="DesktopBox"
         WindowStyle="None"
         AllowsTransparency="False"
-        Background="White"
+        Background="#FF121212"
         ShowInTaskbar="False"
         ResizeMode="NoResize"
         Topmost="False"
         ShowActivated="False">
   <!--
     不能开 AllowsTransparency：否则 HwndHost 无法显示。
-    白槽点穿与异形裁剪交给 SetWindowRgn；底板用白，避免灰框感。
+    点穿与异形裁剪交给 SetWindowRgn；底板改黑绿主题实色。
   -->
-  <Grid x:Name="RootGrid" Background="White" />
+  <Grid x:Name="RootGrid" Background="#FF121212" />
 </Window>

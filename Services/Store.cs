@@ -30,12 +30,44 @@ public sealed class Store
 
     public Store()
     {
-        var dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        // 用 Local，避免 Roaming 被网盘/同步盘在进程打开时整文件替换，导致勾选写进 A、刷新读到 B
+        var localDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "DeskWidgets");
-        Directory.CreateDirectory(dir);
-        _dbPath = Path.Combine(dir, "desk.db");
+        Directory.CreateDirectory(localDir);
+        _dbPath = Path.Combine(localDir, "desk.db");
+
+        var roamingDb = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "DeskWidgets",
+            "desk.db");
+        TryMigrateFromRoaming(roamingDb, _dbPath);
         Init();
+        DedupeTodosByTitle();
+    }
+
+    private static void TryMigrateFromRoaming(string roamingDb, string localDb)
+    {
+        try
+        {
+            if (!File.Exists(roamingDb)) return;
+            if (File.Exists(localDb))
+            {
+                // 本地已有库则只把漫游库挪走，防止同步盘继续搅和
+                var bak = roamingDb + ".roaming-bak";
+                if (!File.Exists(bak))
+                    File.Move(roamingDb, bak);
+                return;
+            }
+            File.Copy(roamingDb, localDb, overwrite: false);
+            var moved = roamingDb + ".roaming-bak";
+            if (!File.Exists(moved))
+                File.Move(roamingDb, moved);
+        }
+        catch
+        {
+            // 迁移失败仍继续用 Local 空库
+        }
     }
 
     private SqliteConnection Open()
@@ -87,15 +119,21 @@ public sealed class Store
 
     private static void EnsureColumn(SqliteConnection con, string table, string column, string decl)
     {
-        using var q = con.CreateCommand();
-        q.CommandText = $"PRAGMA table_info({table})";
-        using var r = q.ExecuteReader();
-        while (r.Read())
+        var exists = false;
+        using (var q = con.CreateCommand())
         {
-            if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase))
-                return;
+            q.CommandText = $"PRAGMA table_info({table})";
+            using var r = q.ExecuteReader();
+            while (r.Read())
+            {
+                if (string.Equals(r.GetString(1), column, StringComparison.OrdinalIgnoreCase))
+                {
+                    exists = true;
+                    break;
+                }
+            }
         }
-        r.Close();
+        if (exists) return;
         using var alter = con.CreateCommand();
         alter.CommandText = $"ALTER TABLE {table} ADD COLUMN {column} {decl}";
         alter.ExecuteNonQuery();
@@ -273,6 +311,32 @@ public sealed class Store
         return list.Count == 0 ? null : list[0];
     }
 
+    public TodoItem? FindById(string id)
+    {
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText =
+            """
+            SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
+            FROM todos WHERE id=$id LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("$id", id);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new TodoItem
+        {
+            Id = r.GetString(0),
+            Title = r.GetString(1),
+            Body = r.IsDBNull(2) ? "" : r.GetString(2),
+            Done = r.GetInt64(3) != 0,
+            DueDate = r.IsDBNull(4) ? null : r.GetString(4),
+            UpdatedAt = r.GetInt64(5),
+            GraphId = r.IsDBNull(6) ? null : r.GetString(6),
+            GraphModifiedMs = r.GetInt64(7),
+            Deleted = r.GetInt64(8) != 0,
+        };
+    }
+
     public TodoItem? FindByGraphId(string graphId)
     {
         using var con = Open();
@@ -409,14 +473,136 @@ public sealed class Store
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
+        // 绑定后抬高 updated_at，避免随后拉取用「创建时的未完成」盖掉本地勾选
         cmd.CommandText =
             """
-            UPDATE todos SET graph_id=$gid, graph_modified_ms=$gm
+            UPDATE todos SET graph_id=$gid, graph_modified_ms=$gm,
+                             updated_at=CASE WHEN updated_at < $gm THEN $gm ELSE updated_at END
             WHERE id=$id
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$gid", graphId);
         cmd.Parameters.AddWithValue("$gm", graphModifiedMs);
+        cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>合并同标题重复待办：保留一条（优先已完成、已绑定、较新），其余软删。</summary>
+    public void DedupeTodosByTitle()
+    {
+        using var con = Open();
+        using var q = con.CreateCommand();
+        q.CommandText =
+            """
+            SELECT id, title, done, updated_at, graph_id
+            FROM todos WHERE deleted=0
+            ORDER BY title COLLATE NOCASE, done DESC, updated_at DESC
+            """;
+        var groups = new Dictionary<string, List<(string Id, int Done, long Updated, string? GraphId)>>(
+            StringComparer.OrdinalIgnoreCase);
+        using (var r = q.ExecuteReader())
+        {
+            while (r.Read())
+            {
+                var title = (r.GetString(1) ?? "").Trim();
+                if (title.Length == 0) continue;
+                if (!groups.TryGetValue(title, out var list))
+                {
+                    list = new List<(string, int, long, string?)>();
+                    groups[title] = list;
+                }
+                list.Add((
+                    r.GetString(0),
+                    (int)r.GetInt64(2),
+                    r.GetInt64(3),
+                    r.IsDBNull(4) ? null : r.GetString(4)));
+            }
+        }
+
+        var ts = NowMs();
+        foreach (var (_, list) in groups)
+        {
+            if (list.Count < 2) continue;
+            // 已完成优先，其次有 graph_id，再比 updated_at
+            var keep = list
+                .OrderByDescending(x => x.Done)
+                .ThenByDescending(x => string.IsNullOrEmpty(x.GraphId) ? 0 : 1)
+                .ThenByDescending(x => x.Updated)
+                .First();
+            foreach (var row in list)
+            {
+                if (row.Id == keep.Id) continue;
+                using var del = con.CreateCommand();
+                del.CommandText = "UPDATE todos SET deleted=1, updated_at=$ts WHERE id=$id";
+                del.Parameters.AddWithValue("$id", row.Id);
+                del.Parameters.AddWithValue("$ts", ts);
+                del.ExecuteNonQuery();
+            }
+            // 若保留项未完成但组里有已完成，抬成完成
+            if (keep.Done == 0 && list.Any(x => x.Done != 0))
+            {
+                using var up = con.CreateCommand();
+                up.CommandText = "UPDATE todos SET done=1, updated_at=$ts WHERE id=$id";
+                up.Parameters.AddWithValue("$id", keep.Id);
+                up.Parameters.AddWithValue("$ts", ts);
+                up.ExecuteNonQuery();
+            }
+        }
+    }
+
+    /// <summary>未绑定 Graph、标题相同的本地项（用于避免重复插入）。</summary>
+    public TodoItem? FindUnboundByTitle(string title) =>
+        FindByTitleCore(title, unboundOnly: true);
+
+    /// <summary>任意未删除、标题相同的本地项。</summary>
+    public TodoItem? FindActiveByTitle(string title) =>
+        FindByTitleCore(title, unboundOnly: false);
+
+    private TodoItem? FindByTitleCore(string title, bool unboundOnly)
+    {
+        title = (title ?? "").Trim();
+        if (title.Length == 0) return null;
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = unboundOnly
+            ? """
+              SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
+              FROM todos
+              WHERE deleted=0 AND (graph_id IS NULL OR graph_id='')
+                AND title=$title
+              ORDER BY updated_at DESC
+              LIMIT 1
+              """
+            : """
+              SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
+              FROM todos
+              WHERE deleted=0 AND title=$title
+              ORDER BY done DESC, updated_at DESC
+              LIMIT 1
+              """;
+        cmd.Parameters.AddWithValue("$title", title);
+        using var r = cmd.ExecuteReader();
+        if (!r.Read()) return null;
+        return new TodoItem
+        {
+            Id = r.GetString(0),
+            Title = r.GetString(1),
+            Body = r.IsDBNull(2) ? "" : r.GetString(2),
+            Done = r.GetInt64(3) != 0,
+            DueDate = r.IsDBNull(4) ? null : r.GetString(4),
+            UpdatedAt = r.GetInt64(5),
+            GraphId = r.IsDBNull(6) ? null : r.GetString(6),
+            GraphModifiedMs = r.GetInt64(7),
+            Deleted = r.GetInt64(8) != 0,
+        };
+    }
+
+    public void TouchTodo(string id)
+    {
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "UPDATE todos SET updated_at=$ts WHERE id=$id AND deleted=0";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$ts", NowMs());
         cmd.ExecuteNonQuery();
     }
 

@@ -201,6 +201,9 @@ public partial class MainWindow : Window
     private Border? _todoInsertLine;
     private int _todoInsertIndex = -1;
     private const double TodoDragThreshold = 6;
+    /// <summary>勾选后短时间内，静默同步完成不要立刻整表刷新，避免闪回未完成。</summary>
+    private DateTime _todoToggleGuardUtc = DateTime.MinValue;
+    private DispatcherTimer? _todoSyncDebounce;
 
     public MainWindow()
     {
@@ -272,6 +275,8 @@ public partial class MainWindow : Window
         Deactivated += (_, _) => UnregisterTabHotkeys();
         _edgeTimer.Start();
         _syncTimer.Start();
+        // 启动后拉一次 To Do，避免本地库缺列/空库时列表空白
+        _ = TrySyncSilentAsync();
         // 不启动邮件/网安后台轮询；进对应页签时再拉
         UpdateCyberBadge();
 
@@ -5022,41 +5027,53 @@ public partial class MainWindow : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var check = new Border
+        // 外层加大点击区域；内层才是方框（笔记待办行较高，容易点偏）
+        var checkHit = new Border
         {
-            Width = 18,
-            Height = 18,
-            CornerRadius = new CornerRadius(4),
-            BorderThickness = new Thickness(1.5),
-            BorderBrush = todo.Done ? accent : muted,
-            Background = todo.Done ? accent : MediaBrushes.Transparent,
+            Width = 28,
+            Height = 28,
+            Background = MediaBrushes.Transparent,
             Cursor = WpfCursors.Hand,
             Tag = "nodrag:" + todo.Id,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = todo.Done
-                ? new TextBlock
-                {
-                    Text = "✓",
-                    Foreground = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A)),
-                    FontSize = 11,
-                    FontWeight = FontWeights.SemiBold,
-                    HorizontalAlignment = WpfHorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, -1, 0, 0),
-                }
-                : null,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(-4, -2, 0, 0),
+            Child = new Border
+            {
+                Width = 18,
+                Height = 18,
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1.5),
+                BorderBrush = todo.Done ? accent : muted,
+                Background = todo.Done ? accent : MediaBrushes.Transparent,
+                HorizontalAlignment = WpfHorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+                Child = todo.Done
+                    ? new TextBlock
+                    {
+                        Text = "✓",
+                        Foreground = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A)),
+                        FontSize = 11,
+                        FontWeight = FontWeights.SemiBold,
+                        HorizontalAlignment = WpfHorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, -1, 0, 0),
+                    }
+                    : null,
+            },
         };
-        check.MouseLeftButtonUp += (_, e) =>
+        checkHit.PreviewMouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
             if (_todoDragging) return;
+            _todoToggleGuardUtc = DateTime.UtcNow.AddSeconds(4);
             _store.ToggleTodo(todo.Id);
             RebuildCalendar();
             ReloadTodos();
-            _ = TrySyncSilentAsync();
+            ScheduleTodoSync();
         };
-        Grid.SetColumn(check, 0);
-        Grid.SetRow(check, 0);
+        Grid.SetColumn(checkHit, 0);
+        Grid.SetRow(checkHit, 0);
 
         var titleHost = new Grid
         {
@@ -5133,7 +5150,7 @@ public partial class MainWindow : Window
         Grid.SetColumn(actions, 2);
         Grid.SetRow(actions, 0);
 
-        grid.Children.Add(check);
+        grid.Children.Add(checkHit);
         grid.Children.Add(titleHost);
         grid.Children.Add(actions);
 
@@ -5890,18 +5907,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private void ScheduleTodoSync()
+    {
+        if (!_sync.HasClientId) return;
+        _todoSyncDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+        _todoSyncDebounce.Tick -= TodoSyncDebounce_Tick;
+        _todoSyncDebounce.Tick += TodoSyncDebounce_Tick;
+        _todoSyncDebounce.Stop();
+        _todoSyncDebounce.Start();
+    }
+
+    private void TodoSyncDebounce_Tick(object? sender, EventArgs e)
+    {
+        _todoSyncDebounce?.Stop();
+        _ = TrySyncSilentAsync();
+    }
+
     private async Task TrySyncSilentAsync()
     {
         if (!_sync.HasClientId || _syncing) return;
+        _syncing = true;
+        UpdateSyncHint();
         try
         {
             if (await _sync.TrySyncSilentAsync())
             {
                 RebuildCalendar();
-                if (_tab == TabMode.Todo) ReloadTodos();
-                UpdateSyncHint();
+                // 勾选后几秒内不要整表刷新，避免同步结果闪回「未完成」
+                if (_tab == TabMode.Todo && DateTime.UtcNow >= _todoToggleGuardUtc)
+                    ReloadTodos();
             }
         }
-        catch { /* silent */ }
+        catch (Exception ex)
+        {
+            try
+            {
+                var path = System.IO.Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    "DeskWidgets",
+                    "sync-diag.txt");
+                System.IO.File.AppendAllText(
+                    path,
+                    $"{DateTime.Now:O} silent-sync fail: {ex}\n\n");
+            }
+            catch { /* ignore */ }
+        }
+        finally
+        {
+            _syncing = false;
+            UpdateSyncHint();
+        }
     }
 }
