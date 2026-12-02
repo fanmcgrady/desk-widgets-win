@@ -16,16 +16,16 @@ public static class PowerBudget
     }
 
     /// <summary>侧栏收起且远离左缘时的探测间隔。</summary>
-    public const int EdgeIdleMs = 900;
+    public const int EdgeIdleMs = 350;
 
     /// <summary>侧栏收起且靠近左缘。</summary>
-    public const int EdgeNearMs = 220;
+    public const int EdgeNearMs = 60;
 
     /// <summary>侧栏展开未钉住。</summary>
-    public const int EdgeExpandedMs = 150;
+    public const int EdgeExpandedMs = 50;
 
     /// <summary>侧栏已钉住。</summary>
-    public const int EdgePinnedMs = 400;
+    public const int EdgePinnedMs = 250;
 
     /// <summary>底栏状态采样间隔。</summary>
     public static readonly TimeSpan StatsInterval = TimeSpan.FromSeconds(10);

@@ -37,7 +37,7 @@ public partial class MainWindow : Window
     private const string WereadHomeUrl = "https://weread.qq.com/";
     private const int EdgeHitDip = 12;
     /// <summary>贴边需停留多久才展开，减少路过/滚轮时误触。</summary>
-    private const int EdgeExpandDwellMs = 180;
+    private const int EdgeExpandDwellMs = 70;
 
     private enum TabMode { Note, Todo, Mail, Agent, Cyber, File, Read }
     private enum CyberListMode { Hot, Fav, Sources }
@@ -128,6 +128,9 @@ public partial class MainWindow : Window
     private uint _lastHookFlags;
     private const int WhKeyboardLl = 13;
     private const int WhMouseLl = 14;
+    private const int WmLButtonDown = 0x0201;
+    private const int WmRButtonDown = 0x0204;
+    private const int WmMButtonDown = 0x0207;
     private const int WmXButtonDown = 0x020B;
     private const int WmXButtonUp = 0x020C;
     private const uint MouseXButton1 = 1;
@@ -167,7 +170,6 @@ public partial class MainWindow : Window
     /// <summary>钉子固定：置顶且不因鼠标离开自动收起。</summary>
     private bool _pinned;
     private bool _allowClose;
-    private DateTime? _leaveSince;
     /// <summary>贴左缘开始计时，满 dwell 才 Expand。</summary>
     private DateTime? _edgeHoverSince;
     /// <summary>托盘打开后：鼠标尚未进入侧栏前不自动收起，避免一点开就被 EdgeTimer 关掉。</summary>
@@ -687,7 +689,6 @@ public partial class MainWindow : Window
         if (!_pinned && prevW > 0 && _lastPlaceW > 0 && _lastPlaceW < prevW - 40)
         {
             _awaitPanelEnter = true;
-            _leaveSince = null;
         }
     }
 
@@ -702,7 +703,6 @@ public partial class MainWindow : Window
     private void Expand()
     {
         _expanded = true;
-        _leaveSince = null;
         PlaceExpanded();
         Activate();
         Topmost = true;
@@ -716,7 +716,6 @@ public partial class MainWindow : Window
     private void ExpandFromTray()
     {
         _awaitPanelEnter = true;
-        _leaveSince = null;
         Expand();
     }
 
@@ -841,7 +840,23 @@ public partial class MainWindow : Window
         if (nCode >= 0)
         {
             var msg = wParam.ToInt32();
-            if (msg is WmXButtonDown or WmXButtonUp)
+            // 点到侧栏外立刻收起（不吞点击，其它程序照常收到）
+            if (msg is WmLButtonDown or WmRButtonDown or WmMButtonDown)
+            {
+                if (_expanded && !_pinned && !_awaitPanelEnter && !_powerSuspended)
+                {
+                    var info = Marshal.PtrToStructure<MsLlHookStruct>(lParam);
+                    var pt = new DrawingPoint(info.Pt.X, info.Pt.Y);
+                    if (!IsPointOverExpandedPanel(pt))
+                    {
+                        _ = Dispatcher.BeginInvoke(() =>
+                        {
+                            if (_expanded && !_pinned) Collapse();
+                        }, DispatcherPriority.Send);
+                    }
+                }
+            }
+            else if (msg is WmXButtonDown or WmXButtonUp)
             {
                 var info = Marshal.PtrToStructure<MsLlHookStruct>(lParam);
                 var button = (info.MouseData >> 16) & 0xFFFF;
@@ -1417,11 +1432,10 @@ public partial class MainWindow : Window
         _pinned = false;
         _inputFocused = false;
         UpdatePinButton();
-        _leaveSince = null;
         // 收起后鼠标常还在原面板位置，短暂忽略贴边展开，避免 Esc 刚藏又被左缘唤回
         _awaitPanelEnter = false;
         _edgeHoverSince = null;
-        _dockLockUntilUtc = DateTime.UtcNow.AddMilliseconds(280);
+        _dockLockUntilUtc = DateTime.UtcNow.AddMilliseconds(120);
         PlaceCollapsed();
         SyncEdgeTimerInterval();
     }
@@ -1488,7 +1502,6 @@ public partial class MainWindow : Window
         }
 
         _pinned = true;
-        _leaveSince = null;
         _awaitPanelEnter = false;
         if (!_expanded) Expand();
         else
@@ -1561,30 +1574,14 @@ public partial class MainWindow : Window
         // 钉住本来就不收，不必每拍算 DPI / 宽度
         if (_pinned)
         {
-            _leaveSince = null;
             return;
         }
 
-        var screen = ResolveScreen(_dockScreen)
-                     ?? WinForms.Screen.PrimaryScreen
-                     ?? PickDefaultDockScreen();
-        var scale = DpiScale(screen);
-        var dipW = CapPanelWidthDip(screen, ActivePanelWidthDip);
-        var widthPx = Math.Max(1, (int)Math.Round(dipW * scale));
-        var hit = Math.Max(6, (int)Math.Ceiling(EdgeHitDip * scale));
-        var wa = screen.WorkingArea;
-
-        bool nearEdge = mouse.X >= wa.Left - 2 && mouse.X <= wa.Left + hit
-                        && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom;
-        bool inPanel = mouse.X >= wa.Left && mouse.X <= wa.Left + widthPx
-                       && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom;
-
         if (_awaitPanelEnter)
         {
-            if (inPanel || nearEdge)
+            if (IsPointNearExpandedPanel(mouse, includeEdgeHit: true))
             {
                 _awaitPanelEnter = false;
-                _leaveSince = null;
             }
             return; // 尚未进过侧栏：保持展开
         }
@@ -1592,22 +1589,42 @@ public partial class MainWindow : Window
         // 投屏抖动时坐标常瞬移出屏，加长离开判定，避免侧栏自己收起又展开
         if (dockLocked)
         {
-            _leaveSince = null;
             return;
         }
 
         // 搜索框等仍记着焦点时，窗口已经不在前台就不要再挡住收起
         var editingHere = _inputFocused && IsOurWindowForeground();
-        if (editingHere || inPanel || nearEdge)
+        if (editingHere || IsPointNearExpandedPanel(mouse, includeEdgeHit: true))
         {
-            _leaveSince = null;
             return;
         }
 
-        var now = DateTime.UtcNow;
-        if (_leaveSince == null) _leaveSince = now;
-        else if ((now - _leaveSince.Value).TotalMilliseconds >= 50)
-            Collapse();
+        // 鼠标已离开：立刻收（点外侧由鼠标钩子更早触发）
+        Collapse();
+    }
+
+    /// <summary>展开态下，点是否落在侧栏宽度内（物理像素）。</summary>
+    private bool IsPointOverExpandedPanel(DrawingPoint mouse) =>
+        IsPointNearExpandedPanel(mouse, includeEdgeHit: false);
+
+    private bool IsPointNearExpandedPanel(DrawingPoint mouse, bool includeEdgeHit)
+    {
+        var screen = ResolveScreen(_dockScreen)
+                     ?? WinForms.Screen.PrimaryScreen
+                     ?? PickDefaultDockScreen();
+        var scale = DpiScale(screen);
+        var dipW = CapPanelWidthDip(screen, ActivePanelWidthDip);
+        var widthPx = Math.Max(1, (int)Math.Round(dipW * scale));
+        var wa = screen.WorkingArea;
+        if (includeEdgeHit)
+        {
+            var hit = Math.Max(6, (int)Math.Ceiling(EdgeHitDip * scale));
+            if (mouse.X >= wa.Left - 2 && mouse.X <= wa.Left + hit
+                && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom)
+                return true;
+        }
+        return mouse.X >= wa.Left && mouse.X <= wa.Left + widthPx
+               && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom;
     }
 
     private void Input_GotFocus(object sender, RoutedEventArgs e)
@@ -2883,7 +2900,6 @@ public partial class MainWindow : Window
         if (wasWide && !willWide && _expanded && !_pinned)
         {
             _awaitPanelEnter = true;
-            _leaveSince = null;
         }
     }
 
@@ -5686,7 +5702,6 @@ public partial class MainWindow : Window
         if (wasWide && !wide && _expanded && !_pinned)
         {
             _awaitPanelEnter = true;
-            _leaveSince = null;
         }
     }
 
