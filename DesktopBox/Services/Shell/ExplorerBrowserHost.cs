@@ -58,6 +58,109 @@ internal sealed class ExplorerBrowserHost : HwndHost
 
     public IntPtr GetListViewHwndPublic() => GetListViewHwnd();
 
+    /// <summary>当前选中项的完整路径（拖出围栏后收成移动用）。</summary>
+    public IReadOnlyList<string> TryGetSelectedPaths()
+    {
+        var list = new List<string>();
+        var fromList = TryGetSelectedPathsViaListView();
+        if (fromList.Count > 0)
+            return fromList;
+
+        var view = _shellView;
+        if (view is null)
+            return list;
+
+        try
+        {
+            var iid = new Guid("0000010e-0000-0000-C000-000000000046"); // IDataObject
+            view.GetItemObject(1 /* SVGIO_SELECTION */, ref iid, out var ppv);
+            if (ppv == IntPtr.Zero)
+                return list;
+            try
+            {
+                var data = (System.Runtime.InteropServices.ComTypes.IDataObject)
+                    Marshal.GetTypedObjectForIUnknown(ppv, typeof(System.Runtime.InteropServices.ComTypes.IDataObject));
+                foreach (var path in ForceEffectDropTarget.ExtractHDropPaths(data))
+                {
+                    if (!string.IsNullOrWhiteSpace(path))
+                        list.Add(path);
+                }
+            }
+            finally
+            {
+                Marshal.Release(ppv);
+            }
+        }
+        catch
+        {
+            // 选区拿不到时退回空
+        }
+
+        return list;
+    }
+
+    private List<string> TryGetSelectedPathsViaListView()
+    {
+        var list = new List<string>();
+        var view = _shellView;
+        var lv = GetListViewHwnd();
+        if (view is null || lv == IntPtr.Zero)
+            return list;
+
+        IntPtr pfv = IntPtr.Zero;
+        try
+        {
+            var unk = Marshal.GetIUnknownForObject(view);
+            try
+            {
+                var iid = ShellViewGuids.IidIFolderView;
+                if (Marshal.QueryInterface(unk, ref iid, out pfv) != ShellNative.SOk || pfv == IntPtr.Zero)
+                    return list;
+            }
+            finally
+            {
+                Marshal.Release(unk);
+            }
+
+            var folderView = (IFolderView)Marshal.GetTypedObjectForIUnknown(pfv, typeof(IFolderView));
+            const int lvmGetNextItem = 0x100C;
+            const int lvniSelected = 0x0002;
+            var index = -1;
+            for (var n = 0; n < 500; n++)
+            {
+                index = ShellNative.SendMessage(lv, lvmGetNextItem, (IntPtr)index, (IntPtr)lvniSelected)
+                    .ToInt32();
+                if (index < 0)
+                    break;
+
+                folderView.Item(index, out var pidlChild);
+                if (pidlChild == IntPtr.Zero)
+                    continue;
+                try
+                {
+                    var path = ResolveChildItemPath(pidlChild);
+                    if (!string.IsNullOrWhiteSpace(path))
+                        list.Add(path);
+                }
+                finally
+                {
+                    ShellNative.ILFree(pidlChild);
+                }
+            }
+        }
+        catch
+        {
+            list.Clear();
+        }
+        finally
+        {
+            if (pfv != IntPtr.Zero)
+                Marshal.Release(pfv);
+        }
+
+        return list;
+    }
+
     public void ScrollVertical(int wheelDelta)
     {
         var listView = GetListViewHwnd();

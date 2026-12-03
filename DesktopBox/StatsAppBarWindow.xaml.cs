@@ -26,6 +26,8 @@ public partial class StatsAppBarWindow : Window
     private static readonly SolidColorBrush CursorBarOrange = CreateFrozenBrush(0xF7, 0x63, 0x0C);
     private static readonly SolidColorBrush CursorBarRed = CreateFrozenBrush(0xE8, 0x11, 0x23);
     private static readonly SolidColorBrush CursorBarBlue = CreateFrozenBrush(0x00, 0x78, 0xD4);
+    private static readonly SolidColorBrush ValueText = CreateFrozenBrush(0x33, 0x33, 0x33);
+    private static readonly SolidColorBrush PaseoRunningGreen = CreateFrozenBrush(0x10, 0x7C, 0x10);
     private static readonly SolidColorBrush NoticeFlashFg = CreateFrozenBrush(0x1B, 0x5E, 0x20);
     private static readonly SolidColorBrush NoticeBadgeGreen = CreateFrozenBrush(0x10, 0x7C, 0x10);
     private static readonly System.Windows.Media.Color NoticeFlashBg = System.Windows.Media.Color.FromRgb(0xE8, 0xF5, 0xE9);
@@ -322,46 +324,58 @@ public partial class StatsAppBarWindow : Window
 
     private void OnStatsSampled(object? sender, SystemStatsSample sample)
     {
-        ApplyCursorUsageUi(sample.Cursor);
+        ApplyAgentStatusUi(sample.Cursor, sample.Paseo);
         StatsUptime.Text = SystemStatsService.FormatUptime(sample.Uptime);
         ApplyWifiUi(sample.Wifi);
     }
 
-    private void ApplyCursorUsageUi(CursorUsageInfo usage)
+    private void ApplyAgentStatusUi(CursorUsageInfo usage, PaseoStatusInfo paseo)
     {
         var track = Math.Max(1, StatsCursorTrack.Width);
+        StatsCursorPct.Foreground = ValueText;
         if (usage.State == CursorUsageState.Ok && usage.PercentUsed >= 0)
         {
             var used = Math.Clamp(usage.PercentUsed, 0, 100);
-            StatsCursor.Text = $"{used:0}%";
-            StatsCursorHint.Text = string.IsNullOrWhiteSpace(usage.ResetHint)
-                ? "已用"
-                : usage.ResetHint!;
+            StatsCursorPct.Text = $"{used:0}%";
             StatsCursorBar.Background = used >= 90 ? CursorBarRed
                 : used >= 70 ? CursorBarOrange
                 : CursorBarBlue;
             StatsCursorBar.Width = track * (used / 100.0);
-            StatsCursor.ToolTip = string.IsNullOrWhiteSpace(usage.Message) ? null : usage.Message;
-            StatsCursorHint.ToolTip = StatsCursor.ToolTip;
-            return;
-        }
-
-        StatsCursorBar.Width = 0;
-        StatsCursorBar.Background = CursorBarBlue;
-        if (usage.State == CursorUsageState.Unavailable)
-        {
-            StatsCursor.Text = "—";
-            StatsCursorHint.Text = "未登录";
-            StatsCursor.ToolTip = "未读到 Cursor token（WSL auth.json 或 IDE 登录态）";
-            StatsCursorHint.ToolTip = StatsCursor.ToolTip;
+            StatsCursorPct.ToolTip = string.IsNullOrWhiteSpace(usage.Message) ? null : usage.Message;
         }
         else
         {
-            StatsCursor.Text = "…";
-            StatsCursorHint.Text = "读取中";
-            StatsCursor.ToolTip = null;
-            StatsCursorHint.ToolTip = null;
+            StatsCursorBar.Width = 0;
+            StatsCursorBar.Background = CursorBarBlue;
+            if (usage.State == CursorUsageState.Unavailable)
+            {
+                StatsCursorPct.Text = "—";
+                StatsCursorPct.ToolTip = "未读到 Cursor token（WSL auth.json 或 IDE 登录态）";
+            }
+            else
+            {
+                StatsCursorPct.Text = "…%";
+                StatsCursorPct.ToolTip = null;
+            }
         }
+
+        // 标签灰 9pt 与开机/Wi‑Fi 一致；「运行」保留绿色作状态色
+        switch (paseo.State)
+        {
+            case PaseoRunState.Running:
+                StatsPaseoState.Text = "运行";
+                StatsPaseoState.Foreground = PaseoRunningGreen;
+                break;
+            case PaseoRunState.Stopped:
+                StatsPaseoState.Text = "未启动";
+                StatsPaseoState.Foreground = ValueText;
+                break;
+            default:
+                StatsPaseoState.Text = "…";
+                StatsPaseoState.Foreground = ValueText;
+                break;
+        }
+        StatsPaseoState.ToolTip = string.IsNullOrWhiteSpace(paseo.Detail) ? null : paseo.Detail;
     }
 
     private void ApplyWifiUi(WifiInfo wifi)

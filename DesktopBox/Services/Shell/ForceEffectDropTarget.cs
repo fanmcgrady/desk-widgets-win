@@ -72,10 +72,13 @@ internal sealed class ForceEffectDropTarget : IOleDropTarget
             return;
         }
 
+        // 跨盘时 Shell 常只给 Copy；仍优先宣称 Move（实际 Drop 会 File.Move）
         if ((allowed & EffectMove) != 0)
             pdwEffect = EffectMove;
         else if ((allowed & EffectCopy) != 0)
-            pdwEffect = EffectCopy;
+            pdwEffect = EffectMove;
+        else
+            pdwEffect = EffectNone;
     }
 
     private static bool TryTransfer(ComIDataObject data, string destFolder, bool move)
@@ -170,7 +173,7 @@ internal sealed class ForceEffectDropTarget : IOleDropTarget
             CopyDirectory(sub, Path.Combine(dest, Path.GetFileName(sub)));
     }
 
-    private static List<string> ExtractHDropPaths(ComIDataObject data)
+    internal static List<string> ExtractHDropPaths(ComIDataObject data)
     {
         var result = new List<string>();
         var fmt = new FORMATETC

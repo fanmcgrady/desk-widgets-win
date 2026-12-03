@@ -17,6 +17,7 @@ internal sealed class SystemStatsService : IDisposable
     private int _tick;
     private int _wifiBusy;
     private WifiInfo _lastWifi = WifiInfo.Unavailable;
+    private PaseoStatusInfo _lastPaseo = PaseoStatusInfo.Unknown;
 
     public event EventHandler<SystemStatsSample>? Sampled;
 
@@ -39,7 +40,10 @@ internal sealed class SystemStatsService : IDisposable
         _timer.Interval = PowerBudget.StatsInterval;
         CursorUsageService.Updated -= OnCursorUsageUpdated;
         CursorUsageService.Updated += OnCursorUsageUpdated;
+        PaseoStatusService.Updated -= OnPaseoUpdated;
+        PaseoStatusService.Updated += OnPaseoUpdated;
         _ = CursorUsageService.PeekAndRefresh();
+        _ = PaseoStatusService.PeekAndRefresh();
         _timer.Start();
         PublishSample();
         QueueWifiRefresh();
@@ -51,6 +55,7 @@ internal sealed class SystemStatsService : IDisposable
         _started = false;
         _suspended = false;
         CursorUsageService.Updated -= OnCursorUsageUpdated;
+        PaseoStatusService.Updated -= OnPaseoUpdated;
     }
 
     /// <summary>休眠前停表，避免醒来瞬间踩坏网卡 API。</summary>
@@ -70,6 +75,7 @@ internal sealed class SystemStatsService : IDisposable
         _timer.Start();
         PublishSample();
         QueueWifiRefresh();
+        _ = PaseoStatusService.PeekAndRefresh();
     }
 
     public void Dispose()
@@ -87,6 +93,16 @@ internal sealed class SystemStatsService : IDisposable
             _dispatcher.BeginInvoke(PublishSample);
     }
 
+    private void OnPaseoUpdated()
+    {
+        if (_suspended) return;
+        _lastPaseo = PaseoStatusService.Cached;
+        if (_dispatcher.CheckAccess())
+            PublishSample();
+        else
+            _dispatcher.BeginInvoke(PublishSample);
+    }
+
     private void Tick()
     {
         if (_suspended || !_started) return;
@@ -95,6 +111,8 @@ internal sealed class SystemStatsService : IDisposable
             _ = CursorUsageService.PeekAndRefresh();
             if (_tick++ % PowerBudget.WifiEveryNTicks == 0)
                 QueueWifiRefresh();
+            if (_tick % PowerBudget.PaseoEveryNTicks == 0)
+                _ = PaseoStatusService.PeekAndRefresh();
             PublishSample();
         }
         catch
@@ -110,7 +128,9 @@ internal sealed class SystemStatsService : IDisposable
         {
             var usage = CursorUsageService.Cached;
             var uptime = TimeSpan.FromMilliseconds(GetTickCount64());
-            Sampled?.Invoke(this, new SystemStatsSample(usage, _lastWifi, uptime));
+            var paseo = PaseoStatusService.Cached;
+            _lastPaseo = paseo;
+            Sampled?.Invoke(this, new SystemStatsSample(usage, _lastWifi, uptime, paseo));
         }
         catch
         {
@@ -344,4 +364,5 @@ internal readonly record struct WifiInfo(bool Connected, int SignalPercent, stri
 internal readonly record struct SystemStatsSample(
     CursorUsageInfo Cursor,
     WifiInfo Wifi,
-    TimeSpan Uptime);
+    TimeSpan Uptime,
+    PaseoStatusInfo Paseo);

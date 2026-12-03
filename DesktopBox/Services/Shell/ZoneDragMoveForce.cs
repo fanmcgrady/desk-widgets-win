@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Threading;
@@ -46,6 +47,11 @@ internal static class ZoneDragMoveForce
     /// <summary>true=拖入强制复制；false=强制移动（默认）。</summary>
     private static bool _preferCopy;
     private static readonly ConcurrentDictionary<IntPtr, ForceEffectDropTarget> DropTargets = new();
+    /// <summary>区内起拖时的源路径；跨盘落到桌面时常被 Shell 复制，松手后删源/补移。</summary>
+    private static List<string> _dragSources = [];
+    private static List<string> _pressSources = [];
+    private static DateTime _dragStartedUtc = DateTime.MinValue;
+    private static Point _pressPoint;
 
     /// <summary>供 ForceEffectDropTarget 读取当前拖放模式。</summary>
     public static bool PreferCopy => _preferCopy;
@@ -252,8 +258,15 @@ internal static class ZoneDragMoveForce
         if (msg is WmLButtonDown or WmRButtonDown)
         {
             _pressStartedInView = true;
+            if (GetCursorPos(out var ppt))
+                _pressPoint = ppt;
             if (TryGetHost(hwnd, out var host))
+            {
                 host.ActivateForInput();
+                // 按下时先记下选区，BeginDrag 时选区/IDataObject 可能已经空
+                try { _pressSources = host.TryGetSelectedPaths().ToList(); }
+                catch { _pressSources = []; }
+            }
         }
         else if (msg is WmKeyDown or WmKeyUp or WmChar or WmDeadChar
                  or WmSysKeyDown or WmSysKeyUp or WmSysChar)
@@ -301,7 +314,7 @@ internal static class ZoneDragMoveForce
         {
             var code = Marshal.ReadInt32(lParam, IntPtr.Size * 2);
             if (code == LvnBeginDrag || code == LvnBeginRDrag)
-                BeginDragWatch();
+                BeginDragWatch(hwnd);
         }
         else if (msg == WmDestroy)
         {
@@ -345,10 +358,50 @@ internal static class ZoneDragMoveForce
         return IntPtr.Zero;
     }
 
-    private static void BeginDragWatch()
+    private static void BeginDragWatch(IntPtr hwnd)
     {
         _dragActive = true;
+        _dragStartedUtc = DateTime.UtcNow;
+        _dragSources = CaptureDragSources(hwnd);
+        if (_dragSources.Count == 0 && _pressSources.Count > 0)
+            _dragSources = _pressSources.ToList();
         EnsureWatchTimer();
+        DragDiag($"begin sources={_dragSources.Count} {string.Join(" | ", _dragSources.Take(3))}");
+    }
+
+    private static List<string> CaptureDragSources(IntPtr hwnd)
+    {
+        try
+        {
+            if (TryGetHost(hwnd, out var hostFromHwnd))
+            {
+                var paths = hostFromHwnd.TryGetSelectedPaths();
+                if (paths.Count > 0)
+                    return paths.ToList();
+            }
+
+            var host = HostFromCursor();
+            return host?.TryGetSelectedPaths().ToList() ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private static void DragDiag(string line)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DeskWidgets");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "drag-diag.txt"),
+                $"{DateTime.Now:HH:mm:ss.fff} {line}\n");
+        }
+        catch { /* ignore */ }
     }
 
     /// <summary>常驻轻量轮询：覆盖「从外部拖进分区」（无 LVN_BEGINDRAG）。</summary>
@@ -391,21 +444,40 @@ internal static class ZoneDragMoveForce
         var lButtonDown = (GetAsyncKeyState(VkLButton) & 0x8000) != 0;
         if (!lButtonDown)
         {
+            var wasDragging = _dragActive;
+            var sources = _dragSources;
+            var started = _dragStartedUtc;
             _dragActive = false;
             _pressStartedInView = false;
+            _dragSources = [];
             ReleaseForcedModifiers();
+            if (wasDragging && !_preferCopy && sources.Count > 0)
+                ScheduleCompleteOutboundMove(sources, started);
             return;
         }
 
-        if (!GetCursorPos(out var pt) || !IsOverRegisteredView(pt))
+        if (!GetCursorPos(out var pt))
         {
             ReleaseForcedModifiers();
             return;
         }
 
-        // 区内按下起的普通点选/框选不强制；区内起拖或外部拖入才强制
-        var externalDrop = !_pressStartedInView;
-        if (!_dragActive && !externalDrop)
+        // 有的 Shell 视图不发 LVN_BEGINDRAG：按下后拖出阈值也当作起拖
+        if (!_dragActive && _pressStartedInView
+            && (Math.Abs(pt.X - _pressPoint.X) > 6 || Math.Abs(pt.Y - _pressPoint.Y) > 6))
+        {
+            _dragActive = true;
+            _dragStartedUtc = DateTime.UtcNow;
+            if (_dragSources.Count == 0)
+                _dragSources = _pressSources.Count > 0 ? _pressSources.ToList() : CaptureDragSources(IntPtr.Zero);
+            DragDiag($"begin-by-move sources={_dragSources.Count}");
+        }
+
+        // 区内起拖拖到外面：不再注入 Shift（跨盘无效）。
+        // 仅「外部拖入分区」时，仍用修饰键提示 Shell（落点由 ForceEffectDropTarget 自管）。
+        var overView = IsOverRegisteredView(pt);
+        var externalDropIntoZone = !_pressStartedInView && !_dragActive && overView;
+        if (!externalDropIntoZone)
         {
             ReleaseForcedModifiers();
             return;
@@ -413,7 +485,6 @@ internal static class ZoneDragMoveForce
 
         if (_preferCopy)
         {
-            // 用户按住 Shift 时仍允许移动
             if ((GetAsyncKeyState(VkShift) & 0x8000) != 0 && !_shiftForced)
             {
                 ReleaseForcedCtrl();
@@ -425,7 +496,6 @@ internal static class ZoneDragMoveForce
         }
         else
         {
-            // 用户按住 Ctrl 时仍允许复制（排除我们自己按下的 Ctrl）
             if ((GetAsyncKeyState(VkControl) & 0x8000) != 0 && !_ctrlForced)
             {
                 ReleaseForcedShift();
@@ -454,6 +524,289 @@ internal static class ZoneDragMoveForce
         }
 
         return false;
+    }
+
+    /// <summary>
+    /// 不依赖 Shift。拖出围栏松手后：在桌面候选目录里找到同名复制则删源；
+    /// 找不到复制时，若指针不在围栏上则主动 File.Move 到主桌面。
+    /// </summary>
+    private static void ScheduleCompleteOutboundMove(List<string> sources, DateTime dragStartedUtc)
+    {
+        if (!GetCursorPos(out var pt))
+            return;
+
+        // 严格命中围栏才视为区内松手；矩形回退太容易误判，导致整段逻辑被跳过
+        var overFence = HostFromScreenPointStrict(pt.X, pt.Y) is not null
+                        || IsOverRegisteredView(pt);
+        if (overFence)
+        {
+            DragDiag("skip outbound: still over fence");
+            return;
+        }
+
+        var destFolders = GetDesktopFolders();
+        var onDesktop = IsDesktopUnderPoint(pt);
+        DragDiag($"outbound folders={destFolders.Count} sources={sources.Count} desktopHit={onDesktop}");
+        if (destFolders.Count == 0 || sources.Count == 0)
+            return;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            CompleteOutboundMove(sources, destFolders, dragStartedUtc, allowDirectMove: onDesktop);
+            return;
+        }
+
+        var attempts = 0;
+        var timer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(150)
+        };
+        timer.Tick += (_, _) =>
+        {
+            attempts++;
+            try
+            {
+                // 前几次只删源（等 Shell 复制落盘）；松在桌面上时稍后允许主动 Move
+                var allowMove = onDesktop && attempts >= 3;
+                if (CompleteOutboundMove(sources, destFolders, dragStartedUtc, allowMove) || attempts >= 25)
+                {
+                    timer.Stop();
+                    DragDiag($"outbound done attempts={attempts}");
+                }
+            }
+            catch (Exception ex)
+            {
+                timer.Stop();
+                DragDiag("outbound err " + ex.Message);
+            }
+        };
+        timer.Start();
+    }
+
+    private static List<string> GetDesktopFolders()
+    {
+        var folders = new List<string>();
+        void Add(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            try { path = Path.GetFullPath(path); }
+            catch { return; }
+            if (!Directory.Exists(path)) return;
+            if (folders.Any(f => string.Equals(f, path, StringComparison.OrdinalIgnoreCase)))
+                return;
+            folders.Add(path);
+        }
+
+        Add(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+        Add(GetKnownDesktopPath());
+        try
+        {
+            var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            Add(Path.Combine(user, "OneDrive", "Desktop"));
+            Add(Path.Combine(user, "OneDrive", "桌面"));
+            Add(Path.Combine(user, "Desktop"));
+        }
+        catch { /* ignore */ }
+
+        return folders;
+    }
+
+    private static string? GetKnownDesktopPath()
+    {
+        var folderId = new Guid("B4BFCC3A-DB2C-424C-B029-7FE99A87C641"); // FOLDERID_Desktop
+        var hr = SHGetKnownFolderPath(ref folderId, 0, IntPtr.Zero, out var ptr);
+        if (hr != 0 || ptr == IntPtr.Zero)
+            return null;
+        try
+        {
+            return Marshal.PtrToStringUni(ptr);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(ptr);
+        }
+    }
+
+    private static bool IsDesktopUnderPoint(Point pt)
+    {
+        var hwnd = WindowFromPoint(pt);
+        var walk = hwnd;
+        var sb = new StringBuilder(64);
+        while (walk != IntPtr.Zero)
+        {
+            sb.Clear();
+            if (GetClassName(walk, sb, sb.Capacity) > 0)
+            {
+                var name = sb.ToString();
+                if (name is "Progman" or "WorkerW" or "SHELLDLL_DefView")
+                    return true;
+            }
+            walk = GetParent(walk);
+        }
+        return false;
+    }
+
+    /// <returns>true=已全部处理完（可停表）；false=还有源在等落点出现</returns>
+    private static bool CompleteOutboundMove(
+        List<string> sources,
+        List<string> destFolders,
+        DateTime dragStartedUtc,
+        bool allowDirectMove)
+    {
+        var pending = false;
+        foreach (var src in sources)
+        {
+            try
+            {
+                if (string.IsNullOrWhiteSpace(src))
+                    continue;
+                var srcFull = Path.GetFullPath(src);
+                var stillFile = File.Exists(srcFull);
+                var stillDir = Directory.Exists(srcFull);
+                if (!stillFile && !stillDir)
+                    continue; // 已被移动
+
+                var name = Path.GetFileName(srcFull.TrimEnd('\\', '/'));
+                if (string.IsNullOrEmpty(name))
+                    continue;
+
+                string? dest = null;
+                foreach (var folder in destFolders)
+                {
+                    dest = FindCopiedDest(folder, name, stillDir, dragStartedUtc, srcFull);
+                    if (dest is not null)
+                        break;
+                }
+
+                if (dest is not null
+                    && !string.Equals(srcFull, Path.GetFullPath(dest), StringComparison.OrdinalIgnoreCase))
+                {
+                    if (stillFile && File.Exists(dest))
+                    {
+                        File.Delete(srcFull);
+                        DragDiag($"deleted src after copy -> {dest}");
+                        continue;
+                    }
+                    if (stillDir && Directory.Exists(dest))
+                    {
+                        Directory.Delete(srcFull, recursive: true);
+                        DragDiag($"deleted src dir after copy -> {dest}");
+                        continue;
+                    }
+                }
+
+                if (!allowDirectMove)
+                {
+                    pending = true;
+                    continue;
+                }
+
+                // Shell 没留下复制（或落点不在桌面候选）：主动移到第一个桌面目录
+                var targetFolder = destFolders[0];
+                var target = UniquePath(Path.Combine(targetFolder, name));
+                if (stillFile)
+                {
+                    File.Move(srcFull, target);
+                    DragDiag($"moved file -> {target}");
+                }
+                else if (stillDir)
+                {
+                    try { Directory.Move(srcFull, target); }
+                    catch (IOException)
+                    {
+                        CopyDirectory(srcFull, target);
+                        Directory.Delete(srcFull, recursive: true);
+                    }
+                    DragDiag($"moved dir -> {target}");
+                }
+            }
+            catch (Exception ex)
+            {
+                pending = true;
+                DragDiag("item err " + ex.Message);
+            }
+        }
+
+        return !pending;
+    }
+
+    private static string? FindCopiedDest(
+        string destFolder,
+        string name,
+        bool isDir,
+        DateTime dragStartedUtc,
+        string srcFull)
+    {
+        bool FreshEnough(string path)
+        {
+            try
+            {
+                // 复制会保留修改时间，但创建时间通常是拖放时刻
+                var created = isDir
+                    ? Directory.GetCreationTimeUtc(path)
+                    : File.GetCreationTimeUtc(path);
+                if (created >= dragStartedUtc.AddSeconds(-5))
+                    return true;
+                var written = isDir
+                    ? Directory.GetLastWriteTimeUtc(path)
+                    : File.GetLastWriteTimeUtc(path);
+                if (written >= dragStartedUtc.AddSeconds(-5))
+                    return true;
+                // 同大小且拖源还在其它盘：很大概率就是刚复制出来的
+                if (!isDir && File.Exists(srcFull) && File.Exists(path)
+                    && !string.Equals(
+                        Path.GetPathRoot(srcFull),
+                        Path.GetPathRoot(path),
+                        StringComparison.OrdinalIgnoreCase)
+                    && new FileInfo(srcFull).Length == new FileInfo(path).Length)
+                    return true;
+            }
+            catch { /* ignore */ }
+            return false;
+        }
+
+        var exact = Path.Combine(destFolder, name);
+        if ((isDir ? Directory.Exists(exact) : File.Exists(exact)) && FreshEnough(exact))
+            return exact;
+
+        var baseName = Path.GetFileNameWithoutExtension(name);
+        var ext = Path.GetExtension(name);
+        for (var i = 2; i <= 20; i++)
+        {
+            var candidate = Path.Combine(destFolder, $"{baseName} ({i}){ext}");
+            if (!(isDir ? Directory.Exists(candidate) : File.Exists(candidate)))
+                continue;
+            if (FreshEnough(candidate))
+                return candidate;
+        }
+
+        return null;
+    }
+
+    private static string UniquePath(string path)
+    {
+        if (!File.Exists(path) && !Directory.Exists(path))
+            return path;
+        var dir = Path.GetDirectoryName(path) ?? "";
+        var baseName = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (var i = 2; i < 1000; i++)
+        {
+            var candidate = Path.Combine(dir, $"{baseName} ({i}){ext}");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate))
+                return candidate;
+        }
+        return path;
+    }
+
+    private static void CopyDirectory(string src, string dest)
+    {
+        Directory.CreateDirectory(dest);
+        foreach (var file in Directory.GetFiles(src))
+            File.Copy(file, Path.Combine(dest, Path.GetFileName(file)), overwrite: false);
+        foreach (var sub in Directory.GetDirectories(src))
+            CopyDirectory(sub, Path.Combine(dest, Path.GetFileName(sub)));
     }
 
     private static void EnsureShiftDown()
@@ -581,4 +934,11 @@ internal static class ZoneDragMoveForce
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern int SHGetKnownFolderPath(
+        ref Guid rfid,
+        uint dwFlags,
+        IntPtr hToken,
+        out IntPtr ppszPath);
 }

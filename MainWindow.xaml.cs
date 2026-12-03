@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.Json;
@@ -605,8 +605,9 @@ public partial class MainWindow : Window
     private double ActivePanelWidthDip => _tab switch
     {
         TabMode.Cyber or TabMode.Read => WideReadingWidthDip(),
-        // 邮件整页加宽；笔记可选手动加宽；文件页同宽
+        // 邮件 / 大模型 / 文件整页加宽；笔记可选手动加宽
         TabMode.Mail => PanelWidthMailDip,
+        TabMode.Agent => PanelWidthMailDip,
         TabMode.Note when _noteWide => PanelWidthMailDip,
         TabMode.File => PanelWidthFileDip,
         _ => PanelWidthDip,

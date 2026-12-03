@@ -32,4 +32,7 @@ public static class PowerBudget
 
     /// <summary>Wi‑Fi 每 N 次 Tick 采一次。</summary>
     public const int WifiEveryNTicks = 2;
+
+    /// <summary>Paseo（WSL）每 N 次 Tick 采一次。</summary>
+    public const int PaseoEveryNTicks = 2;
 }
