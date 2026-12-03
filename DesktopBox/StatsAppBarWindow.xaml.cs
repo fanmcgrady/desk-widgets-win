@@ -337,11 +337,15 @@ public partial class StatsAppBarWindow : Window
         {
             var used = Math.Clamp(usage.PercentUsed, 0, 100);
             StatsCursorPct.Text = $"{used:0}%";
+            StatsCursorHint.Text = string.IsNullOrWhiteSpace(usage.ResetHint)
+                ? "已用"
+                : usage.ResetHint!;
             StatsCursorBar.Background = used >= 90 ? CursorBarRed
                 : used >= 70 ? CursorBarOrange
                 : CursorBarBlue;
             StatsCursorBar.Width = track * (used / 100.0);
             StatsCursorPct.ToolTip = string.IsNullOrWhiteSpace(usage.Message) ? null : usage.Message;
+            StatsCursorHint.ToolTip = StatsCursorPct.ToolTip;
         }
         else
         {
@@ -350,12 +354,16 @@ public partial class StatsAppBarWindow : Window
             if (usage.State == CursorUsageState.Unavailable)
             {
                 StatsCursorPct.Text = "—";
+                StatsCursorHint.Text = "未登录";
                 StatsCursorPct.ToolTip = "未读到 Cursor token（WSL auth.json 或 IDE 登录态）";
+                StatsCursorHint.ToolTip = StatsCursorPct.ToolTip;
             }
             else
             {
                 StatsCursorPct.Text = "…%";
+                StatsCursorHint.Text = "读取中";
                 StatsCursorPct.ToolTip = null;
+                StatsCursorHint.ToolTip = null;
             }
         }
 
