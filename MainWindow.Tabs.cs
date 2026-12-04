@@ -142,7 +142,8 @@ public partial class MainWindow
     private readonly List<DockPanel> _fileRows = new();
     private static readonly SolidColorBrush FileSelectedBrush = FreezeBrush(System.Windows.Media.Color.FromArgb(0x33, 0x00, 0xFF, 0x66));
     private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66));
-    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x8A, 0x8A, 0x8A));
+    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xE6, 0xE6, 0xE6));
+    private static readonly SolidColorBrush FilePathBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xC8, 0xC8, 0xC8));
     private static readonly System.Windows.Media.FontFamily FileGlyphFont =
         new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
@@ -324,23 +325,25 @@ public partial class MainWindow
             var name = new TextBlock
             {
                 Text = capture.Name,
-                FontSize = 13,
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = (MediaBrush)FindResource("Fg"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
             };
             var dir = new TextBlock
             {
                 Text = capture.Directory,
-                FontSize = 11,
-                Foreground = (MediaBrush)FindResource("Muted"),
+                FontSize = 12,
+                Foreground = FilePathBrush,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 1, 0, 0),
+                Margin = new Thickness(0, 2, 0, 0),
             };
             var textCol = new StackPanel();
             textCol.Children.Add(name);
             textCol.Children.Add(dir);
             var row = new DockPanel
             {
-                Margin = new Thickness(8, 6, 8, 6),
+                Margin = new Thickness(10, 8, 10, 8),
                 Cursor = WpfCursors.Hand,
                 ToolTip = capture.FullPath,
             };
