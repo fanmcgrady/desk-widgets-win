@@ -16,8 +16,8 @@ internal sealed class SystemStatsService : IDisposable
     private bool _suspended;
     private int _tick;
     private int _wifiBusy;
+    private readonly object _wifiGate = new();
     private WifiInfo _lastWifi = WifiInfo.Unavailable;
-    private PaseoStatusInfo _lastPaseo = PaseoStatusInfo.Unknown;
 
     public event EventHandler<SystemStatsSample>? Sampled;
 
@@ -96,7 +96,6 @@ internal sealed class SystemStatsService : IDisposable
     private void OnPaseoUpdated()
     {
         if (_suspended) return;
-        _lastPaseo = PaseoStatusService.Cached;
         if (_dispatcher.CheckAccess())
             PublishSample();
         else
@@ -109,10 +108,10 @@ internal sealed class SystemStatsService : IDisposable
         try
         {
             _ = CursorUsageService.PeekAndRefresh();
-            if (_tick++ % PowerBudget.WifiEveryNTicks == 0)
+            _ = PaseoStatusService.PeekAndRefresh();
+            if (_tick % PowerBudget.WifiEveryNTicks == 0)
                 QueueWifiRefresh();
-            if (_tick % PowerBudget.PaseoEveryNTicks == 0)
-                _ = PaseoStatusService.PeekAndRefresh();
+            _tick++;
             PublishSample();
         }
         catch
@@ -128,9 +127,11 @@ internal sealed class SystemStatsService : IDisposable
         {
             var usage = CursorUsageService.Cached;
             var uptime = TimeSpan.FromMilliseconds(GetTickCount64());
+            WifiInfo wifi;
+            lock (_wifiGate)
+                wifi = _lastWifi;
             var paseo = PaseoStatusService.Cached;
-            _lastPaseo = paseo;
-            Sampled?.Invoke(this, new SystemStatsSample(usage, _lastWifi, uptime, paseo));
+            Sampled?.Invoke(this, new SystemStatsSample(usage, wifi, uptime, paseo));
         }
         catch
         {
@@ -146,48 +147,44 @@ internal sealed class SystemStatsService : IDisposable
 
         _ = Task.Run(() =>
         {
-            WifiInfo wifi;
+            var read = Task.Run(ReadWifiSafe);
+            var finished = false;
             try
             {
-                wifi = ReadWifiWithTimeout();
+                if (read.Wait(WifiReadTimeout) && read.Status == TaskStatus.RanToCompletion)
+                {
+                    lock (_wifiGate)
+                        _lastWifi = read.Result;
+                    finished = true;
+                }
             }
             catch
             {
-                wifi = _lastWifi.HasAdapterOrLink ? _lastWifi : WifiInfo.Unavailable;
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _wifiBusy, 0);
+                finished = true;
             }
 
-            _lastWifi = wifi;
+            if (!finished)
+            {
+                // 超时不放开 busy，等这次 Wlan 调用结束再允许下一次
+                _ = read.ContinueWith(t =>
+                {
+                    if (t.Status == TaskStatus.RanToCompletion)
+                    {
+                        lock (_wifiGate)
+                            _lastWifi = t.Result;
+                    }
+                    Interlocked.Exchange(ref _wifiBusy, 0);
+                    if (_suspended) return;
+                    try { _dispatcher.BeginInvoke(PublishSample); } catch { /* dispatcher 已关 */ }
+                }, TaskScheduler.Default);
+                return;
+            }
+
+            Interlocked.Exchange(ref _wifiBusy, 0);
             if (_suspended) return;
-            try
-            {
-                _dispatcher.BeginInvoke(PublishSample);
-            }
-            catch
-            {
-                // dispatcher 已关
-            }
+            try { _dispatcher.BeginInvoke(PublishSample); }
+            catch { /* dispatcher 已关 */ }
         });
-    }
-
-    private WifiInfo ReadWifiWithTimeout()
-    {
-        try
-        {
-            var task = Task.Run(ReadWifiSafe);
-            if (task.Wait(WifiReadTimeout))
-                return task.Result;
-        }
-        catch
-        {
-            // ignore
-        }
-
-        // 超时：保留上次结果，避免底栏闪成「无网卡」
-        return _lastWifi.HasAdapterOrLink ? _lastWifi : WifiInfo.Unavailable;
     }
 
     private static WifiInfo ReadWifiSafe()

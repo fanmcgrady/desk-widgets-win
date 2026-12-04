@@ -116,12 +116,9 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
         var browse = new System.Windows.Controls.Button
         {
             Content = "更换",
-            Width = 36,
-            Height = 24,
-            Padding = new Thickness(0),
-            Background = System.Windows.Media.Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand,
+            Height = 30,
+            Margin = new Thickness(4, 0, 0, 0),
+            Style = (Style)FindResource("FenceBtn"),
             ToolTip = "选择文件夹"
         };
         browse.Click += (_, _) =>
@@ -139,15 +136,10 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
         var open = new System.Windows.Controls.Button
         {
             Content = "打开",
-            Width = 36,
-            Height = 24,
-            Padding = new Thickness(0),
-            Background = System.Windows.Media.Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Cursor = System.Windows.Input.Cursors.Hand,
-            ToolTip = "打开文件夹",
-            Foreground = new System.Windows.Media.SolidColorBrush(
-                System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66))
+            Height = 30,
+            Margin = new Thickness(4, 0, 0, 0),
+            Style = (Style)FindResource("FenceBtn"),
+            ToolTip = "打开文件夹"
         };
         open.Click += (_, _) =>
         {

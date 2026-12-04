@@ -33,14 +33,10 @@ public static class DesktopBoxRuntime
         // 工作区启动不再自动调 TryStart；此处仅挡「误调」：电池且非手动
         if (!allowOnBattery && PowerBudget.OnBattery)
         {
-            try
-            {
-                Directory.CreateDirectory(AppConfig.ConfigDirectory);
-                File.AppendAllText(
-                    Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                    $"{DateTime.Now:HH:mm:ss.fff} fence skip start (on battery)\n");
-            }
-            catch { /* ignore */ }
+            DiagLog.Append(
+                AppConfig.ConfigDirectory,
+                "debug.log",
+                $"{DateTime.Now:HH:mm:ss.fff} fence skip start (on battery)\n");
             return false;
         }
 
@@ -73,17 +69,10 @@ public static class DesktopBoxRuntime
             return false;
         }
 
-        try
-        {
-            Directory.CreateDirectory(AppConfig.ConfigDirectory);
-            File.AppendAllText(
-                Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} host start pid={Environment.ProcessId}\n");
-        }
-        catch
-        {
-            // ignore
-        }
+        DiagLog.Append(
+            AppConfig.ConfigDirectory,
+            "debug.log",
+            $"{DateTime.Now:HH:mm:ss.fff} host start pid={Environment.ProcessId}\n");
 
         var config = AppConfig.LoadOrCreate();
         config.EnsureFolders();
@@ -106,19 +95,15 @@ public static class DesktopBoxRuntime
     {
         if (_stopping)
             return;
-        try
-        {
-            File.AppendAllText(
-                Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} fence window closed unexpectedly; will allow restart\n");
-        }
-        catch { /* ignore */ }
+        DiagLog.Append(
+            AppConfig.ConfigDirectory,
+            "debug.log",
+            $"{DateTime.Now:HH:mm:ss.fff} fence window closed unexpectedly; will allow restart\n");
         CleanupAfterClose();
     }
 
     private static void CleanupAfterClose()
     {
-        ShellWheelHook.Uninstall();
         ZoneDragMoveForce.Shutdown();
         _autoSort?.Dispose();
         _autoSort = null;

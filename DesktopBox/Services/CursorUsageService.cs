@@ -166,7 +166,7 @@ internal static class CursorUsageService
                 FileName = "curl.exe",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
+                RedirectStandardError = false,
                 CreateNoWindow = true,
                 StandardOutputEncoding = Encoding.UTF8,
             };
@@ -336,7 +336,7 @@ internal static class CursorUsageService
                 FileName = "wsl.exe",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
+                RedirectStandardError = false,
                 CreateNoWindow = true,
                 StandardOutputEncoding = Encoding.UTF8,
             };
@@ -553,7 +553,4 @@ internal readonly record struct CursorUsageInfo(
 {
     public static CursorUsageInfo Unknown => new(CursorUsageState.Unknown, -1, "", null);
     public static CursorUsageInfo Unavailable => new(CursorUsageState.Unavailable, -1, "", null);
-
-    public double PercentRemaining =>
-        PercentUsed < 0 ? -1 : Math.Clamp(100 - PercentUsed, 0, 100);
 }

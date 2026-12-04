@@ -41,27 +41,6 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <Style x:Key="PrimaryBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Background" Value="{StaticResource Accent}"/>
-      <Setter Property="Foreground" Value="#FF001A0A"/>
-      <Setter Property="Padding" Value="12,0"/>
-      <Setter Property="Height" Value="30"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}"
-                    CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Opacity" Value="0.9"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
     <Style x:Key="WhiteBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Background" Value="{StaticResource Panel}"/>
       <Setter Property="Foreground" Value="{StaticResource Fg}"/>
@@ -84,52 +63,9 @@
         </Setter.Value>
       </Setter>
     </Style>
-    <!-- 邮件阅读区小操作按钮：不拉满整行 -->
-    <Style x:Key="MailActionBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Foreground" Value="{StaticResource Accent}"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Padding" Value="10,4"/>
-      <Setter Property="Height" Value="28"/>
-      <Setter Property="MinWidth" Value="56"/>
-      <Setter Property="Background" Value="{StaticResource AccentSoft}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}"
-                    CornerRadius="14" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Opacity" Value="0.85"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="MailGhostBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Padding" Value="8,4"/>
-      <Setter Property="Height" Value="28"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}"
-                    CornerRadius="14" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Background" Value="{StaticResource Hover}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
+    <Style x:Key="PrimaryBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}"/>
+    <Style x:Key="MailActionBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}"/>
+    <Style x:Key="MailGhostBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}"/>
     <Style TargetType="TextBlock">
       <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
@@ -466,22 +402,22 @@
 
         <!-- 笔记：单文档纯文本，无标题列表 -->
         <DockPanel x:Name="NotePanel">
-          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" Height="24" LastChildFill="False">
+          <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" MinHeight="30" LastChildFill="False">
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-              <Button x:Name="BtnNoteWidth" Click="BtnNoteWidth_Click"
-                      Padding="10,2" Height="24" MinWidth="56" Margin="0,0,8,0"
+              <Button x:Name="BtnNoteWidth" Style="{StaticResource WhiteBtn}"
+                      Click="BtnNoteWidth_Click"
+                      Height="30" MinWidth="72" Margin="0,0,8,0"
                       VerticalAlignment="Center" ToolTip="切换笔记栏宽窄">
                 <StackPanel Orientation="Horizontal">
                   <materialDesign:PackIcon x:Name="NoteWidthIcon" Kind="ArrowExpandHorizontal"
                                            Width="16" Height="16" VerticalAlignment="Center"
-                                           Foreground="{StaticResource Accent}"/>
+                                           Foreground="{StaticResource Fg}"/>
                   <TextBlock x:Name="NoteWidthLabel" Text="加宽" FontSize="12" Margin="4,0,0,0"
-                             Foreground="{StaticResource Accent}" VerticalAlignment="Center"
-                             FontWeight="SemiBold"/>
+                             Foreground="{StaticResource Fg}" VerticalAlignment="Center"/>
                 </StackPanel>
               </Button>
               <Button x:Name="BtnAddTodoFromNote" Content="加入待办"
-                      Foreground="{StaticResource Accent}" FontWeight="SemiBold" FontSize="12"
+                      Style="{StaticResource WhiteBtn}" Height="30"
                       Click="BtnAddTodoFromNote_Click"/>
             </StackPanel>
           </DockPanel>
@@ -534,7 +470,7 @@
               </Border>
             </StackPanel>
             <Button x:Name="BtnMailRefresh" DockPanel.Dock="Right" Content="刷新"
-                    Foreground="{StaticResource Muted}" FontSize="11.5"
+                    Style="{StaticResource WhiteBtn}" Height="30"
                     Click="BtnMailRefresh_Click" VerticalAlignment="Center"/>
           </DockPanel>
 

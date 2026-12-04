@@ -1,75 +1,14 @@
-using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
-using DesktopBox.Services;
 
 namespace DesktopBox.Services.Shell;
 
-/// <summary>
-/// 低级鼠标钩子：悬停在围栏区上时强制滚动 ListView。
-/// </summary>
+/// <summary>把滚轮格数换成 ListView 滚动。不安装全局鼠标钩子。</summary>
 internal static class ShellWheelHook
 {
-    private const int WhMouseLl = 14;
-    private const int WmMouseWheel = 0x020A;
-    private const int WmMouseHWheel = 0x020E;
     private const int SpiGetWheelScrollLines = 0x0068;
     private const uint LvmScroll = 0x1014;
     private const uint LvmGetItemRect = 0x100E;
     private const int LvirBounds = 0;
-    private const int WmVscroll = 0x0115;
-    private const int WmHscroll = 0x0114;
-    private const int SbLineUp = 0;
-    private const int SbLineDown = 1;
-    private const int SbLineLeft = 0;
-    private const int SbLineRight = 1;
-
-    private static readonly LowLevelMouseProc Proc = HookCallback;
-    private static IntPtr _hook = IntPtr.Zero;
-    private static int _logBudget = 20;
-
-    /// <summary>默认不安装全局钩子。需要排查滚轮时可再打开内部实现。</summary>
-    public static void Install()
-    {
-        // 关闭 WH_MOUSE_LL，避免全系统滚轮回调拖慢鼠标
-        Log("wheel hook Install skipped (disabled by default)");
-    }
-
-    public static void Uninstall()
-    {
-        if (_hook == IntPtr.Zero)
-            return;
-        UnhookWindowsHookEx(_hook);
-        _hook = IntPtr.Zero;
-    }
-
-    private static IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
-    {
-        if (nCode >= 0 && (wParam == (IntPtr)WmMouseWheel || wParam == (IntPtr)WmMouseHWheel))
-        {
-            var info = Marshal.PtrToStructure<MsllHookStruct>(lParam);
-            // 严格命中：禁止矩形回退，避免盖在围栏上的浏览器/编辑器滚轮被吞
-            var host = ZoneDragMoveForce.HostFromScreenPointStrict(info.Pt.X, info.Pt.Y);
-            if (host is not null)
-            {
-                var delta = (short)((info.MouseData >> 16) & 0xFFFF);
-                var horizontal = wParam == (IntPtr)WmMouseHWheel;
-                var lv = host.GetListViewHwndPublic();
-                if (_logBudget > 0)
-                {
-                    _logBudget--;
-                    Log($"wheel hit host lv=0x{lv.ToInt64():X} delta={delta} at {info.Pt.X},{info.Pt.Y}");
-                }
-
-                if (lv != IntPtr.Zero)
-                    ScrollListView(lv, delta, horizontal, info.Pt.X, info.Pt.Y);
-
-                return (IntPtr)1;
-            }
-        }
-
-        return CallNextHookEx(_hook, nCode, wParam, lParam);
-    }
 
     internal static int GetWheelScrollLines()
     {
@@ -94,10 +33,7 @@ internal static class ShellWheelHook
         return 22;
     }
 
-    /// <summary>
-    /// 只发 LVM_SCROLL / *_SCROLL，绝不 SetFocus。
-    /// 以前为让滚轮生效去抢焦点，会导致移出围栏后滚轮仍送给区内列表、外面失效。
-    /// </summary>
+    /// <summary>只发 LVM_SCROLL，不抢焦点，避免移出围栏后滚轮仍留在列表上。</summary>
     internal static void ScrollListView(IntPtr listView, int wheelDelta, bool horizontal, int screenX = 0, int screenY = 0)
     {
         _ = screenX;
@@ -123,40 +59,6 @@ internal static class ShellWheelHook
         SendMessage(listView, LvmScroll, IntPtr.Zero, (IntPtr)dy);
     }
 
-    private static void Log(string message)
-    {
-        try
-        {
-            Directory.CreateDirectory(AppConfig.ConfigDirectory);
-            File.AppendAllText(
-                Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} {message}\n");
-        }
-        catch
-        {
-            // ignore
-        }
-    }
-
-    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Point
-    {
-        public int X;
-        public int Y;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct MsllHookStruct
-    {
-        public Point Pt;
-        public uint MouseData;
-        public uint Flags;
-        public uint Time;
-        public IntPtr DwExtraInfo;
-    }
-
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect
     {
@@ -167,18 +69,6 @@ internal static class ShellWheelHook
     }
 
     [DllImport("user32.dll", SetLastError = true)]
-    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn, IntPtr hMod, uint dwThreadId);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr GetModuleHandle(string? lpModuleName);
-
-    [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SystemParametersInfo(int uiAction, uint uiParam, ref uint pvParam, uint fWinIni);
 
     [DllImport("user32.dll")]
@@ -186,19 +76,4 @@ internal static class ShellWheelHook
 
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern IntPtr SendMessageRect(IntPtr hWnd, uint msg, IntPtr wParam, ref Rect lParam);
-
-    [DllImport("user32.dll")]
-    private static extern IntPtr SetFocus(IntPtr hWnd);
-
-    [DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out Point lpPoint);
-
-    [DllImport("user32.dll")]
-    private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
-
-    [DllImport("user32.dll")]
-    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("kernel32.dll")]
-    private static extern uint GetCurrentThreadId();
 }

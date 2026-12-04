@@ -5,7 +5,6 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using DesktopBox.Services;
-using Microsoft.Win32;
 using WinForms = System.Windows.Forms;
 
 namespace DesktopBox;
@@ -47,7 +46,6 @@ public partial class StatsAppBarWindow : Window
         Height = BarHeightDip;
         SourceInitialized += OnSourceInitialized;
         Closed += OnClosed;
-        SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
         _stats.Sampled += OnStatsSampled;
         _clipboard.Changed += OnClipboardChanged;
     }
@@ -69,13 +67,7 @@ public partial class StatsAppBarWindow : Window
         Hide();
     }
 
-    public void Resume()
-    {
-        Show();
-        RegisterOrReposition();
-        _stats.Start();
-        AttachClipboard();
-    }
+    public void Resume() => Start();
 
     /// <summary>休眠前：停采样、摘剪切板监听，减轻醒来瞬间的 UI 压力。</summary>
     public void SuspendForSleep()
@@ -109,15 +101,11 @@ public partial class StatsAppBarWindow : Window
         _source = HwndSource.FromHwnd(_hwnd);
         _source?.AddHook(WndProc);
         ApplyToolWindowStyle();
-        RegisterOrReposition();
-        _stats.Start();
-        AttachClipboard();
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
         _closing = true;
-        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _stats.Sampled -= OnStatsSampled;
         _clipboard.Changed -= OnClipboardChanged;
         _noticeStory?.Stop();
@@ -136,13 +124,6 @@ public partial class StatsAppBarWindow : Window
         if (_hwnd == IntPtr.Zero || _closing)
             return;
         _clipboard.Attach(_hwnd);
-    }
-
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
-    {
-        if (_closing || !IsVisible)
-            return;
-        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, RegisterOrReposition);
     }
 
     private void ApplyToolWindowStyle()
@@ -287,7 +268,6 @@ public partial class StatsAppBarWindow : Window
         _noticeStory?.Stop();
         NoticePanel.Background = new SolidColorBrush(NoticeFlashBg);
         NoticeContent.Opacity = 0;
-        NoticeSlide.X = 0;
 
         var sb = new Storyboard();
 

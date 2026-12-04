@@ -8,7 +8,7 @@ namespace DesktopBox.Services.Shell;
 
 /// <summary>
 /// 子类化各区 Shell 视图：
-/// 1) 区间拖放：按配置强制复制(Ctrl)或移动(Shift)
+/// 1) 区间拖放：落点由 ForceEffectDropTarget 移动或复制；拖出围栏后补移动
 /// 2) 鼠标侧键后退/前进
 /// 3) 滚轮转到 SysListView32，保证上下滚动
 /// </summary>
@@ -31,8 +31,6 @@ internal static class ZoneDragMoveForce
     private const int LvnFirst = -100;
     private const int LvnBeginDrag = LvnFirst - 9;
     private const int LvnBeginRDrag = LvnFirst - 11;
-    private const int VkShift = 0x10;
-    private const int VkControl = 0x11;
     private const int VkLButton = 0x01;
 
     private static readonly ConcurrentDictionary<IntPtr, WeakReference<ExplorerBrowserHost>> Views = new();
@@ -42,8 +40,6 @@ internal static class ZoneDragMoveForce
     private static DispatcherTimer? _timer;
     private static bool _dragActive;
     private static bool _pressStartedInView;
-    private static bool _shiftForced;
-    private static bool _ctrlForced;
     /// <summary>true=拖入强制复制；false=强制移动（默认）。</summary>
     private static bool _preferCopy;
     private static readonly ConcurrentDictionary<IntPtr, ForceEffectDropTarget> DropTargets = new();
@@ -99,7 +95,6 @@ internal static class ZoneDragMoveForce
 
         Views[hwndView] = new WeakReference<ExplorerBrowserHost>(host);
         SetWindowSubclass(hwndView, SubclassCallback, SubclassId, IntPtr.Zero);
-        EnsureWatchTimer();
     }
 
     /// <summary>
@@ -112,7 +107,6 @@ internal static class ZoneDragMoveForce
         Views[hwnd] = new WeakReference<ExplorerBrowserHost>(host);
         if (IsClass(hwnd, "SysListView32"))
             SetWindowSubclass(hwnd, SubclassCallback, SubclassId, IntPtr.Zero);
-        EnsureWatchTimer();
     }
 
     public static void UnregisterView(IntPtr hwndView)
@@ -148,10 +142,8 @@ internal static class ZoneDragMoveForce
 
     public static void Shutdown()
     {
-        ShellWheelHook.Uninstall();
         _dragActive = false;
         StopTimer();
-        ReleaseForcedModifiers();
         foreach (var hwnd in DropTargets.Keys.ToArray())
             UninstallFolderDropTarget(hwnd);
         foreach (var hwnd in Views.Keys)
@@ -241,23 +233,13 @@ internal static class ZoneDragMoveForce
         public int Bottom;
     }
 
-    private static bool IsDescendantOrSelf(IntPtr ancestor, IntPtr hwnd)
-    {
-        while (hwnd != IntPtr.Zero)
-        {
-            if (hwnd == ancestor)
-                return true;
-            hwnd = GetParent(hwnd);
-        }
-
-        return false;
-    }
-
     private static IntPtr OnSubclass(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam, IntPtr uid, IntPtr data)
     {
         if (msg is WmLButtonDown or WmRButtonDown)
         {
             _pressStartedInView = true;
+            if (msg == WmLButtonDown)
+                EnsureWatchTimer();
             if (GetCursorPos(out var ppt))
                 _pressPoint = ppt;
             if (TryGetHost(hwnd, out var host))
@@ -330,34 +312,6 @@ internal static class ZoneDragMoveForce
         return Views.TryGetValue(hwnd, out var weak) && weak.TryGetTarget(out host!);
     }
 
-    private static IntPtr FindDescendantByClass(IntPtr root, string className)
-    {
-        var queue = new Queue<IntPtr>();
-        queue.Enqueue(root);
-        var sb = new StringBuilder(256);
-
-        while (queue.Count > 0)
-        {
-            var parent = queue.Dequeue();
-            var child = IntPtr.Zero;
-            while (true)
-            {
-                child = FindWindowEx(parent, child, null, null);
-                if (child == IntPtr.Zero)
-                    break;
-
-                sb.Clear();
-                GetClassName(child, sb, sb.Capacity);
-                if (string.Equals(sb.ToString(), className, StringComparison.OrdinalIgnoreCase))
-                    return child;
-
-                queue.Enqueue(child);
-            }
-        }
-
-        return IntPtr.Zero;
-    }
-
     private static void BeginDragWatch(IntPtr hwnd)
     {
         _dragActive = true;
@@ -391,20 +345,13 @@ internal static class ZoneDragMoveForce
 
     private static void DragDiag(string line)
     {
-        try
-        {
-            var dir = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                "DeskWidgets");
-            Directory.CreateDirectory(dir);
-            File.AppendAllText(
-                Path.Combine(dir, "drag-diag.txt"),
-                $"{DateTime.Now:HH:mm:ss.fff} {line}\n");
-        }
-        catch { /* ignore */ }
+        var dir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "DeskWidgets");
+        DiagLog.Append(dir, "drag-diag.txt", $"{DateTime.Now:HH:mm:ss.fff} {line}\n");
     }
 
-    /// <summary>常驻轻量轮询：覆盖「从外部拖进分区」（无 LVN_BEGINDRAG）。</summary>
+    /// <summary>仅在按下或起拖后轮询，松手即停，避免围栏空闲时 50ms 唤醒。</summary>
     private static void EnsureWatchTimer()
     {
         if (_timer is not null)
@@ -434,7 +381,6 @@ internal static class ZoneDragMoveForce
     {
         if (Views.IsEmpty)
         {
-            ReleaseForcedModifiers();
             _dragActive = false;
             _pressStartedInView = false;
             StopTimer();
@@ -450,17 +396,14 @@ internal static class ZoneDragMoveForce
             _dragActive = false;
             _pressStartedInView = false;
             _dragSources = [];
-            ReleaseForcedModifiers();
             if (wasDragging && !_preferCopy && sources.Count > 0)
                 ScheduleCompleteOutboundMove(sources, started);
+            StopTimer();
             return;
         }
 
         if (!GetCursorPos(out var pt))
-        {
-            ReleaseForcedModifiers();
             return;
-        }
 
         // 有的 Shell 视图不发 LVN_BEGINDRAG：按下后拖出阈值也当作起拖
         if (!_dragActive && _pressStartedInView
@@ -471,39 +414,6 @@ internal static class ZoneDragMoveForce
             if (_dragSources.Count == 0)
                 _dragSources = _pressSources.Count > 0 ? _pressSources.ToList() : CaptureDragSources(IntPtr.Zero);
             DragDiag($"begin-by-move sources={_dragSources.Count}");
-        }
-
-        // 区内起拖拖到外面：不再注入 Shift（跨盘无效）。
-        // 仅「外部拖入分区」时，仍用修饰键提示 Shell（落点由 ForceEffectDropTarget 自管）。
-        var overView = IsOverRegisteredView(pt);
-        var externalDropIntoZone = !_pressStartedInView && !_dragActive && overView;
-        if (!externalDropIntoZone)
-        {
-            ReleaseForcedModifiers();
-            return;
-        }
-
-        if (_preferCopy)
-        {
-            if ((GetAsyncKeyState(VkShift) & 0x8000) != 0 && !_shiftForced)
-            {
-                ReleaseForcedCtrl();
-                return;
-            }
-
-            ReleaseForcedShift();
-            EnsureCtrlDown();
-        }
-        else
-        {
-            if ((GetAsyncKeyState(VkControl) & 0x8000) != 0 && !_ctrlForced)
-            {
-                ReleaseForcedShift();
-                return;
-            }
-
-            ReleaseForcedCtrl();
-            EnsureShiftDown();
         }
     }
 
@@ -674,7 +584,7 @@ internal static class ZoneDragMoveForce
                 string? dest = null;
                 foreach (var folder in destFolders)
                 {
-                    dest = FindCopiedDest(folder, name, stillDir, dragStartedUtc, srcFull);
+                    dest = FindCopiedDest(folder, name, stillDir, dragStartedUtc);
                     if (dest is not null)
                         break;
                 }
@@ -704,7 +614,7 @@ internal static class ZoneDragMoveForce
 
                 // Shell 没留下复制（或落点不在桌面候选）：主动移到第一个桌面目录
                 var targetFolder = destFolders[0];
-                var target = UniquePath(Path.Combine(targetFolder, name));
+                var target = ShellFileTransfer.UniquePath(Path.Combine(targetFolder, name));
                 if (stillFile)
                 {
                     File.Move(srcFull, target);
@@ -712,12 +622,7 @@ internal static class ZoneDragMoveForce
                 }
                 else if (stillDir)
                 {
-                    try { Directory.Move(srcFull, target); }
-                    catch (IOException)
-                    {
-                        CopyDirectory(srcFull, target);
-                        Directory.Delete(srcFull, recursive: true);
-                    }
+                    ShellFileTransfer.MoveDirectory(srcFull, target);
                     DragDiag($"moved dir -> {target}");
                 }
             }
@@ -735,32 +640,17 @@ internal static class ZoneDragMoveForce
         string destFolder,
         string name,
         bool isDir,
-        DateTime dragStartedUtc,
-        string srcFull)
+        DateTime dragStartedUtc)
     {
         bool FreshEnough(string path)
         {
             try
             {
-                // 复制会保留修改时间，但创建时间通常是拖放时刻
+                // 只认拖放之后新建的副本。修改时间和同大小会命中桌面上本来就有的同名文件。
                 var created = isDir
                     ? Directory.GetCreationTimeUtc(path)
                     : File.GetCreationTimeUtc(path);
-                if (created >= dragStartedUtc.AddSeconds(-5))
-                    return true;
-                var written = isDir
-                    ? Directory.GetLastWriteTimeUtc(path)
-                    : File.GetLastWriteTimeUtc(path);
-                if (written >= dragStartedUtc.AddSeconds(-5))
-                    return true;
-                // 同大小且拖源还在其它盘：很大概率就是刚复制出来的
-                if (!isDir && File.Exists(srcFull) && File.Exists(path)
-                    && !string.Equals(
-                        Path.GetPathRoot(srcFull),
-                        Path.GetPathRoot(path),
-                        StringComparison.OrdinalIgnoreCase)
-                    && new FileInfo(srcFull).Length == new FileInfo(path).Length)
-                    return true;
+                return created >= dragStartedUtc.AddSeconds(-2);
             }
             catch { /* ignore */ }
             return false;
@@ -782,86 +672,6 @@ internal static class ZoneDragMoveForce
         }
 
         return null;
-    }
-
-    private static string UniquePath(string path)
-    {
-        if (!File.Exists(path) && !Directory.Exists(path))
-            return path;
-        var dir = Path.GetDirectoryName(path) ?? "";
-        var baseName = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
-        for (var i = 2; i < 1000; i++)
-        {
-            var candidate = Path.Combine(dir, $"{baseName} ({i}){ext}");
-            if (!File.Exists(candidate) && !Directory.Exists(candidate))
-                return candidate;
-        }
-        return path;
-    }
-
-    private static void CopyDirectory(string src, string dest)
-    {
-        Directory.CreateDirectory(dest);
-        foreach (var file in Directory.GetFiles(src))
-            File.Copy(file, Path.Combine(dest, Path.GetFileName(file)), overwrite: false);
-        foreach (var sub in Directory.GetDirectories(src))
-            CopyDirectory(sub, Path.Combine(dest, Path.GetFileName(sub)));
-    }
-
-    private static void EnsureShiftDown()
-    {
-        if (_shiftForced)
-            return;
-        SendKey(VkShift, keyUp: false);
-        _shiftForced = true;
-    }
-
-    private static void EnsureCtrlDown()
-    {
-        if (_ctrlForced)
-            return;
-        SendKey(VkControl, keyUp: false);
-        _ctrlForced = true;
-    }
-
-    private static void ReleaseForcedShift()
-    {
-        if (!_shiftForced)
-            return;
-        SendKey(VkShift, keyUp: true);
-        _shiftForced = false;
-    }
-
-    private static void ReleaseForcedCtrl()
-    {
-        if (!_ctrlForced)
-            return;
-        SendKey(VkControl, keyUp: true);
-        _ctrlForced = false;
-    }
-
-    private static void ReleaseForcedModifiers()
-    {
-        ReleaseForcedShift();
-        ReleaseForcedCtrl();
-    }
-
-    private static void SendKey(int vk, bool keyUp)
-    {
-        var input = new Input
-        {
-            Type = 1, // INPUT_KEYBOARD
-            U = new InputUnion
-            {
-                Ki = new KeybdInput
-                {
-                    WVk = (ushort)vk,
-                    DwFlags = keyUp ? 0x0002u : 0u // KEYEVENTF_KEYUP
-                }
-            }
-        };
-        _ = SendInput(1, [input], Marshal.SizeOf<Input>());
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -899,35 +709,6 @@ internal static class ZoneDragMoveForce
 
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern uint SendInput(uint nInputs, Input[] pInputs, int cbSize);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct Input
-    {
-        public uint Type;
-        public InputUnion U;
-    }
-
-    [StructLayout(LayoutKind.Explicit)]
-    private struct InputUnion
-    {
-        [FieldOffset(0)] public KeybdInput Ki;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct KeybdInput
-    {
-        public ushort WVk;
-        public ushort WScan;
-        public uint DwFlags;
-        public uint Time;
-        public IntPtr DwExtraInfo;
-    }
-
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string? lpszClass, string? lpszWindow);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);

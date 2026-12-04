@@ -72,11 +72,11 @@ internal sealed class ForceEffectDropTarget : IOleDropTarget
             return;
         }
 
-        // 跨盘时 Shell 常只给 Copy；仍优先宣称 Move（实际 Drop 会 File.Move）
+        // 悬停只回源进程允许的效果。真正移动发生在 Drop 的 File.Move，避免宣称 Move 后源再删一次。
         if ((allowed & EffectMove) != 0)
             pdwEffect = EffectMove;
         else if ((allowed & EffectCopy) != 0)
-            pdwEffect = EffectMove;
+            pdwEffect = EffectCopy;
         else
             pdwEffect = EffectNone;
     }
@@ -106,13 +106,13 @@ internal sealed class ForceEffectDropTarget : IOleDropTarget
                 if (string.IsNullOrEmpty(name))
                     continue;
 
-                var dest = UniquePath(Path.Combine(destFolder, name));
+                var dest = ShellFileTransfer.UniquePath(Path.Combine(destFolder, name));
                 if (Directory.Exists(srcFull))
                 {
                     if (move)
-                        MoveDirectory(srcFull, dest);
+                        ShellFileTransfer.MoveDirectory(srcFull, dest);
                     else
-                        CopyDirectory(srcFull, dest);
+                        ShellFileTransfer.CopyDirectory(srcFull, dest);
                     any = true;
                 }
                 else if (File.Exists(srcFull))
@@ -131,46 +131,6 @@ internal sealed class ForceEffectDropTarget : IOleDropTarget
         }
 
         return any;
-    }
-
-    private static string UniquePath(string path)
-    {
-        if (!File.Exists(path) && !Directory.Exists(path))
-            return path;
-
-        var dir = Path.GetDirectoryName(path) ?? "";
-        var baseName = Path.GetFileNameWithoutExtension(path);
-        var ext = Path.GetExtension(path);
-        for (var i = 2; i < 1000; i++)
-        {
-            var candidate = Path.Combine(dir, $"{baseName} ({i}){ext}");
-            if (!File.Exists(candidate) && !Directory.Exists(candidate))
-                return candidate;
-        }
-
-        return path;
-    }
-
-    private static void MoveDirectory(string src, string dest)
-    {
-        try
-        {
-            Directory.Move(src, dest);
-        }
-        catch (IOException)
-        {
-            CopyDirectory(src, dest);
-            Directory.Delete(src, recursive: true);
-        }
-    }
-
-    private static void CopyDirectory(string src, string dest)
-    {
-        Directory.CreateDirectory(dest);
-        foreach (var file in Directory.GetFiles(src))
-            File.Copy(file, Path.Combine(dest, Path.GetFileName(file)), overwrite: false);
-        foreach (var sub in Directory.GetDirectories(src))
-            CopyDirectory(sub, Path.Combine(dest, Path.GetFileName(sub)));
     }
 
     internal static List<string> ExtractHDropPaths(ComIDataObject data)

@@ -68,11 +68,11 @@ internal sealed class ClipboardWatcher : IDisposable
                 {
                     var text = WpfClipboard.GetText() ?? "";
                     if (string.IsNullOrWhiteSpace(text))
-                        return new ClipboardNotice("文本", "（空）");
+                        return new ClipboardNotice("（空）");
                     var oneLine = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
                     if (oneLine.Length > 160)
                         oneLine = oneLine[..160] + "…";
-                    return new ClipboardNotice("文本", oneLine);
+                    return new ClipboardNotice(oneLine);
                 }
 
                 if (WpfClipboard.ContainsFileDropList())
@@ -80,20 +80,20 @@ internal sealed class ClipboardWatcher : IDisposable
                     var files = WpfClipboard.GetFileDropList();
                     var n = files?.Count ?? 0;
                     if (n <= 0)
-                        return new ClipboardNotice("文件", "文件列表");
+                        return new ClipboardNotice("文件列表");
                     var first = files![0] ?? "";
                     var name = System.IO.Path.GetFileName(first);
                     if (string.IsNullOrEmpty(name))
                         name = first;
                     return n == 1
-                        ? new ClipboardNotice("文件", name)
-                        : new ClipboardNotice("文件", $"{n} 项 · {name}");
+                        ? new ClipboardNotice(name)
+                        : new ClipboardNotice($"{n} 项 · {name}");
                 }
 
                 if (WpfClipboard.ContainsImage())
-                    return new ClipboardNotice("图片", "已复制图片");
+                    return new ClipboardNotice("已复制图片");
 
-                return new ClipboardNotice("剪切板", "有新内容");
+                return new ClipboardNotice("有新内容");
             }
             catch (COMException)
             {
@@ -115,4 +115,4 @@ internal sealed class ClipboardWatcher : IDisposable
     private static extern bool RemoveClipboardFormatListener(IntPtr hwnd);
 }
 
-internal sealed record ClipboardNotice(string Kind, string Preview);
+internal sealed record ClipboardNotice(string Preview);

@@ -794,7 +794,7 @@ internal sealed class ExplorerBrowserHost : HwndHost
         if (_shellView is not null && w != _lastColumnsW)
         {
             ApplyDetailsColumns(_shellView, w);
-            ApplyColumnLayout(_hwndView, w);
+            ApplyEvenListViewColumns(_hwndView, w);
             _lastColumnsW = w;
         }
     }
@@ -805,11 +805,6 @@ internal sealed class ExplorerBrowserHost : HwndHost
             return 0;
         ShellNative.GetClientRect(_hwndHost, out var rc);
         return Math.Max(0, rc.Right - rc.Left);
-    }
-
-    private void ApplyColumnLayout(IntPtr hwndView, int viewWidthPx)
-    {
-        ApplyEvenListViewColumns(hwndView, viewWidthPx);
     }
 
     private void RecreateView(string folder)
@@ -894,7 +889,7 @@ internal sealed class ExplorerBrowserHost : HwndHost
 
             var viewW = client.Right - client.Left;
             ApplyDetailsColumns(_shellView, viewW);
-            ApplyColumnLayout(_hwndView, viewW);
+            ApplyEvenListViewColumns(_hwndView, viewW);
             _lastColumnsW = viewW;
 
             var hwndView = _hwndView;
@@ -902,7 +897,7 @@ internal sealed class ExplorerBrowserHost : HwndHost
             {
                 if (_hwndView == hwndView && hwndView != IntPtr.Zero)
                 {
-                    ApplyColumnLayout(hwndView, ReadHostClientWidth());
+                    ApplyEvenListViewColumns(hwndView, ReadHostClientWidth());
                     var lv = FindDescendantByClass(hwndView, "SysListView32");
                     if (lv != IntPtr.Zero)
                     {
@@ -1130,18 +1125,6 @@ internal sealed class ExplorerBrowserHost : HwndHost
         base.Dispose(disposing);
     }
 
-    private static void Log(string message)
-    {
-        try
-        {
-            Directory.CreateDirectory(AppConfig.ConfigDirectory);
-            File.AppendAllText(
-                Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} {message}\n");
-        }
-        catch
-        {
-            // ignore
-        }
-    }
+    private static void Log(string message) =>
+        DiagLog.Append(AppConfig.ConfigDirectory, "debug.log", $"{DateTime.Now:HH:mm:ss.fff} {message}\n");
 }

@@ -74,9 +74,6 @@
                 CornerRadius="0" Padding="6,0" MaxHeight="22"
                 VerticalAlignment="Center" HorizontalAlignment="Stretch">
           <DockPanel x:Name="NoticeContent" LastChildFill="True" VerticalAlignment="Center">
-            <DockPanel.RenderTransform>
-              <TranslateTransform x:Name="NoticeSlide" X="0"/>
-            </DockPanel.RenderTransform>
             <Border x:Name="NoticeBadge" DockPanel.Dock="Left"
                     Background="#FF107C10" CornerRadius="0" Padding="7,0" Margin="0,0,8,0"
                     Visibility="Collapsed" VerticalAlignment="Center" Height="18">

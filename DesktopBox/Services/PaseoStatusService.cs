@@ -37,10 +37,7 @@ internal static class PaseoStatusService
                     lock (Gate)
                     {
                         _cached = info;
-                        _nextFetchUtc = DateTime.UtcNow + (
-                            info.State == PaseoRunState.Running
-                                ? TimeSpan.FromSeconds(20)
-                                : TimeSpan.FromSeconds(12));
+                        _nextFetchUtc = DateTime.UtcNow + NextDelay(info.State);
                     }
                 }
                 catch
@@ -49,7 +46,7 @@ internal static class PaseoStatusService
                     {
                         if (_cached.State == PaseoRunState.Unknown)
                             _cached = PaseoStatusInfo.Stopped;
-                        _nextFetchUtc = DateTime.UtcNow + TimeSpan.FromSeconds(15);
+                        _nextFetchUtc = DateTime.UtcNow + NextDelay(PaseoRunState.Stopped);
                     }
                 }
                 finally
@@ -61,6 +58,15 @@ internal static class PaseoStatusService
         }
 
         lock (Gate) return _cached;
+    }
+
+    private static TimeSpan NextDelay(PaseoRunState state)
+    {
+        if (PowerBudget.OnBattery)
+            return TimeSpan.FromMinutes(2);
+        return state == PaseoRunState.Running
+            ? TimeSpan.FromSeconds(45)
+            : TimeSpan.FromSeconds(20);
     }
 
     private static PaseoStatusInfo ProbeFromWsl()
@@ -114,7 +120,7 @@ internal static class PaseoStatusService
                 FileName = "wsl.exe",
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
-                RedirectStandardError = true,
+                RedirectStandardError = false,
                 CreateNoWindow = true,
                 StandardOutputEncoding = Encoding.UTF8,
             };

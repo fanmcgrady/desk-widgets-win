@@ -277,20 +277,8 @@ internal sealed class DesktopAutoSortService : IDisposable
         return p.StartsWith(r, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static void Log(string message)
-    {
-        try
-        {
-            Directory.CreateDirectory(AppConfig.ConfigDirectory);
-            File.AppendAllText(
-                Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} {message}\n");
-        }
-        catch
-        {
-            // ignore
-        }
-    }
+    private static void Log(string message) =>
+        DiagLog.Append(AppConfig.ConfigDirectory, "debug.log", $"{DateTime.Now:HH:mm:ss.fff} {message}\n");
 
     public void Dispose()
     {

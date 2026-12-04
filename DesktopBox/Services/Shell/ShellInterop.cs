@@ -3,12 +3,6 @@ using System.Runtime.InteropServices.ComTypes;
 
 namespace DesktopBox.Services.Shell;
 
-internal static class ShellGuids
-{
-    public static readonly Guid ClsidExplorerBrowser = new("71F96385-DDD6-48D3-A0C1-AE06E8B055FB");
-    public static readonly Guid IidExplorerBrowser = new("DFD3B6B5-C10C-4BE9-85F6-A66969F370A3");
-}
-
 internal static class ShellNative
 {
     public const int SOk = 0;
@@ -157,57 +151,4 @@ internal enum FolderFlags : uint
     ShowSelAlways = 0x00002000,
     NoHeaderInAllViews = 0x02000000,
     UseSearchFolder = 0x40000000
-}
-
-[Flags]
-internal enum ExplorerBrowserOptions : uint
-{
-    None = 0,
-    NavigateOnce = 0x00000001,
-    ShowFrames = 0x00000002,
-    AlwaysNavigate = 0x00000004,
-    NoTravelLog = 0x00000008,
-    NoWrapperWindow = 0x00000010,
-    NoBorder = 0x00000040,
-    NoPersistViewState = 0x00000080
-}
-
-[ComImport]
-[Guid("DFD3B6B5-C10C-4BE9-85F6-A66969F370A3")]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-internal interface IExplorerBrowser
-{
-    void Initialize(IntPtr hwndParent, [In] ref ShellRect prc, [In] ref FolderSettings pfs);
-    void Destroy();
-    void SetRect(IntPtr phdwp, ShellRect rcBrowser);
-    void SetPropertyBag([MarshalAs(UnmanagedType.IUnknown)] object punk);
-    void SetEmptyText([MarshalAs(UnmanagedType.LPWStr)] string pszEmptyText);
-    void SetFolderSettings(ref FolderSettings pfs);
-    void Advise(IExplorerBrowserEvents psbe, out uint pdwCookie);
-    void Unadvise(uint dwCookie);
-    void SetOptions(ExplorerBrowserOptions dwFlag);
-    void GetOptions(out ExplorerBrowserOptions pdwFlag);
-    void BrowseToIDList(IntPtr pidl, uint uFlags);
-    void BrowseToObject([MarshalAs(UnmanagedType.IUnknown)] object punk, uint uFlags);
-    void FillFromObject([MarshalAs(UnmanagedType.IUnknown)] object punk, uint dwFlags);
-    void RemoveAll();
-    void GetCurrentView(ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out object ppv);
-}
-
-[ComImport]
-[Guid("361BBDC7-E6EE-4E13-BE58-58E2240C810F")]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-internal interface IExplorerBrowserEvents
-{
-    [PreserveSig]
-    int OnNavigationPending(IntPtr pidlFolder);
-
-    [PreserveSig]
-    int OnViewCreated([MarshalAs(UnmanagedType.IUnknown)] object psv);
-
-    [PreserveSig]
-    int OnNavigationComplete(IntPtr pidlFolder);
-
-    [PreserveSig]
-    int OnNavigationFailed(IntPtr pidlFolder);
 }

@@ -166,14 +166,6 @@ internal static class ClickThrough
         NativeMethods.SetWindowRgn(hwnd, combined, true);
     }
 
-    public static void ClearRegion(Window window)
-    {
-        var hwnd = EnsureHandle(window);
-        if (hwnd == IntPtr.Zero)
-            return;
-        NativeMethods.SetWindowRgn(hwnd, IntPtr.Zero, true);
-    }
-
     /// <summary>查找承载 SHELLDLL_DefView 的 Progman / WorkerW 顶层窗。</summary>
     private static IntPtr FindDesktopShellWindow()
     {
@@ -207,18 +199,6 @@ internal static class ClickThrough
         return found;
     }
 
-    private static void Log(string message)
-    {
-        try
-        {
-            Directory.CreateDirectory(AppConfig.ConfigDirectory);
-            File.AppendAllText(
-                Path.Combine(AppConfig.ConfigDirectory, "debug.log"),
-                $"{DateTime.Now:HH:mm:ss.fff} zorder {message}\n");
-        }
-        catch
-        {
-            // ignore
-        }
-    }
+    private static void Log(string message) =>
+        DiagLog.Append(AppConfig.ConfigDirectory, "debug.log", $"{DateTime.Now:HH:mm:ss.fff} zorder {message}\n");
 }

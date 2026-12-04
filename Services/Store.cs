@@ -212,12 +212,6 @@ public sealed class Store
         cmd.ExecuteNonQuery();
     }
 
-    public string? GetMeta(string key)
-    {
-        using var con = Open();
-        return GetMeta(con, key);
-    }
-
     public void SetMeta(string key, string value)
     {
         using var con = Open();
@@ -777,16 +771,6 @@ public sealed class Store
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$title", string.IsNullOrWhiteSpace(title) ? "未命名笔记" : title.Trim());
         cmd.Parameters.AddWithValue("$body", body ?? "");
-        cmd.Parameters.AddWithValue("$ts", NowMs());
-        cmd.ExecuteNonQuery();
-    }
-
-    public void SoftDeleteNote(string id)
-    {
-        using var con = Open();
-        using var cmd = con.CreateCommand();
-        cmd.CommandText = "UPDATE notes SET deleted=1, updated_at=$ts WHERE id=$id";
-        cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$ts", NowMs());
         cmd.ExecuteNonQuery();
     }
