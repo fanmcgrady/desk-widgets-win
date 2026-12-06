@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -39,6 +40,10 @@ public partial class StatsAppBarWindow : Window
     private uint _callbackMsg;
     private bool _registered;
     private bool _closing;
+    private DispatcherTimer? _detailHideTimer;
+    private string? _detailKind;
+    private CursorUsageInfo _lastUsage = CursorUsageInfo.Unknown;
+    private PaseoStatusInfo _lastPaseo = PaseoStatusInfo.Unknown;
 
     public StatsAppBarWindow()
     {
@@ -48,6 +53,14 @@ public partial class StatsAppBarWindow : Window
         Closed += OnClosed;
         _stats.Sampled += OnStatsSampled;
         _clipboard.Changed += OnClipboardChanged;
+        CursorChip.MouseEnter += (_, _) => ShowDetail("cursor");
+        CursorChip.MouseLeave += (_, _) => ScheduleHideDetail();
+        CursorChip.MouseLeftButtonUp += (_, _) => ShowDetail("cursor");
+        PaseoChip.MouseEnter += (_, _) => ShowDetail("paseo");
+        PaseoChip.MouseLeave += (_, _) => ScheduleHideDetail();
+        PaseoChip.MouseLeftButtonUp += (_, _) => ShowDetail("paseo");
+        DetailCard.MouseEnter += (_, _) => _detailHideTimer?.Stop();
+        DetailCard.MouseLeave += (_, _) => ScheduleHideDetail();
     }
 
     public void Start()
@@ -63,6 +76,7 @@ public partial class StatsAppBarWindow : Window
     {
         _stats.Stop();
         _clipboard.Detach();
+        CloseDetail();
         UnregisterAppBar();
         Hide();
     }
@@ -75,6 +89,7 @@ public partial class StatsAppBarWindow : Window
         if (_closing) return;
         _stats.SuspendForSleep();
         _clipboard.Detach();
+        CloseDetail();
     }
 
     /// <summary>休眠恢复：重挂剪切板、重摆 AppBar、恢复采样。</summary>
@@ -106,6 +121,7 @@ public partial class StatsAppBarWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closing = true;
+        CloseDetail();
         _stats.Sampled -= OnStatsSampled;
         _clipboard.Changed -= OnClipboardChanged;
         _noticeStory?.Stop();
@@ -311,43 +327,40 @@ public partial class StatsAppBarWindow : Window
 
     private void ApplyAgentStatusUi(CursorUsageInfo usage, PaseoStatusInfo paseo)
     {
+        _lastUsage = usage;
+        _lastPaseo = paseo;
         var track = Math.Max(1, StatsCursorTrack.Width);
-        StatsCursorPct.Foreground = ValueText;
         if (usage.State == CursorUsageState.Ok && usage.PercentUsed >= 0)
         {
             var used = Math.Clamp(usage.PercentUsed, 0, 100);
+            var color = used >= 90 ? CursorBarRed
+                : used >= 70 ? CursorBarOrange
+                : CursorBarBlue;
             StatsCursorPct.Text = $"{used:0}%";
+            StatsCursorPct.Foreground = color;
             StatsCursorHint.Text = string.IsNullOrWhiteSpace(usage.ResetHint)
                 ? "已用"
                 : usage.ResetHint!;
-            StatsCursorBar.Background = used >= 90 ? CursorBarRed
-                : used >= 70 ? CursorBarOrange
-                : CursorBarBlue;
+            StatsCursorBar.Background = color;
             StatsCursorBar.Width = track * (used / 100.0);
-            StatsCursorPct.ToolTip = string.IsNullOrWhiteSpace(usage.Message) ? null : usage.Message;
-            StatsCursorHint.ToolTip = StatsCursorPct.ToolTip;
         }
         else
         {
             StatsCursorBar.Width = 0;
             StatsCursorBar.Background = CursorBarBlue;
+            StatsCursorPct.Foreground = ValueText;
             if (usage.State == CursorUsageState.Unavailable)
             {
                 StatsCursorPct.Text = "—";
                 StatsCursorHint.Text = "未登录";
-                StatsCursorPct.ToolTip = "未读到 Cursor token（WSL auth.json 或 IDE 登录态）";
-                StatsCursorHint.ToolTip = StatsCursorPct.ToolTip;
             }
             else
             {
                 StatsCursorPct.Text = "…%";
                 StatsCursorHint.Text = "读取中";
-                StatsCursorPct.ToolTip = null;
-                StatsCursorHint.ToolTip = null;
             }
         }
 
-        // 标签灰 9pt 与开机/Wi‑Fi 一致；「运行」保留绿色作状态色
         switch (paseo.State)
         {
             case PaseoRunState.Running:
@@ -363,7 +376,112 @@ public partial class StatsAppBarWindow : Window
                 StatsPaseoState.Foreground = ValueText;
                 break;
         }
-        StatsPaseoState.ToolTip = string.IsNullOrWhiteSpace(paseo.Detail) ? null : paseo.Detail;
+
+        if (DetailPopup.IsOpen && _detailKind is not null)
+            FillDetail(_detailKind);
+    }
+
+    private void ShowDetail(string kind)
+    {
+        _detailHideTimer?.Stop();
+        _detailKind = kind;
+        DetailPopup.PlacementTarget = kind == "paseo" ? PaseoChip : CursorChip;
+        FillDetail(kind);
+        DetailPopup.IsOpen = true;
+    }
+
+    private void ScheduleHideDetail()
+    {
+        if (!DetailPopup.IsOpen)
+            return;
+        _detailHideTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
+        _detailHideTimer.Stop();
+        _detailHideTimer.Tick -= OnDetailHideTick;
+        _detailHideTimer.Tick += OnDetailHideTick;
+        _detailHideTimer.Start();
+    }
+
+    private void OnDetailHideTick(object? sender, EventArgs e)
+    {
+        _detailHideTimer?.Stop();
+        CloseDetail();
+    }
+
+    private void CloseDetail()
+    {
+        _detailHideTimer?.Stop();
+        _detailKind = null;
+        if (DetailPopup.IsOpen)
+            DetailPopup.IsOpen = false;
+    }
+
+    private void FillDetail(string kind)
+    {
+        DetailRows.Children.Clear();
+        if (kind == "paseo")
+        {
+            var stateBrush = _lastPaseo.State == PaseoRunState.Running ? PaseoRunningGreen : ValueText;
+            DetailRows.Children.Add(DetailLine("状态", StatsPaseoState.Text, stateBrush));
+            DetailRows.Children.Add(DetailLine(
+                "探测",
+                string.IsNullOrWhiteSpace(_lastPaseo.Detail) ? "尚无探测结果" : _lastPaseo.Detail!));
+            return;
+        }
+
+        if (_lastUsage.State == CursorUsageState.Ok && _lastUsage.PercentUsed >= 0)
+        {
+            DetailRows.Children.Add(DetailLine("已用", StatsCursorPct.Text, StatsCursorPct.Foreground));
+            DetailRows.Children.Add(DetailLine("重置", FormatResetDetail(_lastUsage)));
+            if (!string.IsNullOrWhiteSpace(_lastUsage.Message))
+                DetailRows.Children.Add(DetailLine("说明", _lastUsage.Message));
+            return;
+        }
+
+        if (_lastUsage.State == CursorUsageState.Unavailable)
+        {
+            DetailRows.Children.Add(DetailLine("状态", "未登录"));
+            DetailRows.Children.Add(DetailLine("说明", "未读到 Cursor token（WSL auth.json 或 IDE 登录态）"));
+            return;
+        }
+
+        DetailRows.Children.Add(DetailLine("状态", "读取中"));
+    }
+
+    private static string FormatResetDetail(CursorUsageInfo usage)
+    {
+        if (!string.IsNullOrWhiteSpace(usage.ResetAt))
+            return usage.ResetAt!;
+        if (string.IsNullOrWhiteSpace(usage.ResetHint))
+            return "未读到";
+        var hint = usage.ResetHint!;
+        return hint.StartsWith("重置 ", StringComparison.Ordinal) ? hint[3..] : hint;
+    }
+
+    private static DockPanel DetailLine(string label, string value, System.Windows.Media.Brush? valueBrush = null)
+    {
+        var line = new DockPanel { Margin = new Thickness(0, 1, 0, 1) };
+        var lab = new TextBlock
+        {
+            Text = label,
+            FontSize = 9,
+            Foreground = WifiTextMuted,
+            Width = 32,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        var val = new TextBlock
+        {
+            Text = value,
+            FontSize = 11,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = valueBrush ?? ValueText,
+            TextWrapping = TextWrapping.Wrap,
+            MaxWidth = 280,
+        };
+        DockPanel.SetDock(lab, Dock.Left);
+        line.Children.Add(lab);
+        line.Children.Add(val);
+        return line;
     }
 
     private void ApplyWifiUi(WifiInfo wifi)

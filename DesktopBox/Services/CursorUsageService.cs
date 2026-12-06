@@ -239,6 +239,7 @@ internal static class CursorUsageService
         }
 
         string? resetHint = null;
+        string? resetAt = null;
         if (root.TryGetProperty("billingCycleEnd", out var endEl))
         {
             var endMs = ParseEpochMs(endEl);
@@ -246,6 +247,7 @@ internal static class CursorUsageService
             {
                 var local = DateTimeOffset.FromUnixTimeMilliseconds(endMs.Value).ToLocalTime();
                 resetHint = $"重置 {local:MM-dd}";
+                resetAt = local.ToString("yyyy-MM-dd HH:mm");
             }
         }
 
@@ -253,7 +255,7 @@ internal static class CursorUsageService
             return CursorUsageInfo.Unavailable;
 
         if (pct < 0) pct = 0;
-        return new CursorUsageInfo(CursorUsageState.Ok, pct, msg, resetHint);
+        return new CursorUsageInfo(CursorUsageState.Ok, pct, msg, resetHint, resetAt);
     }
 
     private static CursorUsageInfo LoadDiskCache()
@@ -268,7 +270,8 @@ internal static class CursorUsageService
                 return CursorUsageInfo.Unknown;
             var msg = root.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
             var hint = root.TryGetProperty("resetHint", out var h) ? h.GetString() : null;
-            return new CursorUsageInfo(CursorUsageState.Ok, pct, msg, hint);
+            var resetAt = root.TryGetProperty("resetAt", out var at) ? at.GetString() : null;
+            return new CursorUsageInfo(CursorUsageState.Ok, pct, msg, hint, resetAt);
         }
         catch
         {
@@ -286,6 +289,7 @@ internal static class CursorUsageService
                 percentUsed = info.PercentUsed,
                 message = info.Message,
                 resetHint = info.ResetHint,
+                resetAt = info.ResetAt,
                 savedAt = DateTime.UtcNow,
             });
             File.WriteAllText(CachePath, json);
@@ -549,7 +553,8 @@ internal readonly record struct CursorUsageInfo(
     CursorUsageState State,
     double PercentUsed,
     string Message,
-    string? ResetHint)
+    string? ResetHint,
+    string? ResetAt = null)
 {
     public static CursorUsageInfo Unknown => new(CursorUsageState.Unknown, -1, "", null);
     public static CursorUsageInfo Unavailable => new(CursorUsageState.Unavailable, -1, "", null);
