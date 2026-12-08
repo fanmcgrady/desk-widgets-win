@@ -26,13 +26,23 @@ internal static class TaskbarSlot
 
         try
         {
-            var controls = AutomationElement.FromHandle(handle).FindAll(TreeScope.Descendants, InteractiveControls);
-            var occupied = new List<(int Left, int Right)>();
+            var taskbar = AutomationElement.FromHandle(handle);
+            var properties = new CacheRequest { AutomationElementMode = AutomationElementMode.None };
+            properties.Add(AutomationElement.BoundingRectangleProperty);
+            properties.Add(AutomationElement.IsOffscreenProperty);
+            properties.Add(AutomationElement.ProcessIdProperty);
+            AutomationElementCollection controls;
+            using (properties.Activate())
+                controls = taskbar.FindAll(TreeScope.Descendants, InteractiveControls);
+
+            var occupied = new List<(int Left, int Right)>(controls.Count);
             foreach (AutomationElement control in controls)
             {
-                var item = control.Current;
+                var item = control.Cached;
                 var bounds = item.BoundingRectangle;
-                if (item.IsOffscreen || bounds.IsEmpty || bounds.Bottom <= bar.Top || bounds.Top >= bar.Bottom)
+                // Explorer exposes our embedded WPF buttons as descendants of the taskbar.
+                if (item.ProcessId == Environment.ProcessId || item.IsOffscreen || bounds.IsEmpty ||
+                    bounds.Bottom <= bar.Top || bounds.Top >= bar.Bottom)
                     continue;
 
                 var left = Math.Max(bar.Left, (int)Math.Floor(bounds.Left));
@@ -46,6 +56,7 @@ internal static class TaskbarSlot
                 !occupied.Any(item => item.Right > bar.Right - bar.Width / 5))
                 return (false, null);
 
+            AddMusicOverlayBounds(bar, occupied);
             var top = bar.Top + (bar.Height - height) / 2;
             var cursor = bar.Left + padding;
             Rectangle? firstSlot = null;
@@ -74,6 +85,43 @@ internal static class TaskbarSlot
 
         return (false, null);
     }
+
+    // Soda Music draws its taskbar controls in a top-level window outside Explorer's automation tree.
+    private static void AddMusicOverlayBounds(Rectangle bar, List<(int Left, int Right)> occupied)
+    {
+        var players = System.Diagnostics.Process.GetProcessesByName("SodaMusic");
+        if (players.Length == 0)
+            return;
+
+        var playerIds = new HashSet<uint>();
+        foreach (var player in players)
+        {
+            using (player)
+                playerIds.Add((uint)player.Id);
+        }
+
+        var windowClass = new System.Text.StringBuilder(64);
+        NativeMethods.EnumWindows((window, _) =>
+        {
+            NativeMethods.GetWindowThreadProcessId(window, out var processId);
+            if (!playerIds.Contains(processId) || !IsWindowVisible(window) ||
+                !GetWindowRect(window, out var bounds))
+                return true;
+
+            var overlay = Rectangle.FromLTRB(bounds.Left, bounds.Top, bounds.Right, bounds.Bottom);
+            var overlap = Rectangle.Intersect(bar, overlay);
+            if (overlap.Width > 0 && overlap.Height >= overlay.Height / 2 &&
+                overlay.Height > 0 && overlay.Height <= bar.Height * 2 &&
+                NativeMethods.GetClassName(window, windowClass, windowClass.Capacity) > 0 &&
+                windowClass.ToString() == "Chrome_WidgetWin_1")
+                occupied.Add((overlap.Left, overlap.Right));
+            return true;
+        }, IntPtr.Zero);
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr window);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

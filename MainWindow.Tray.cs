@@ -331,6 +331,7 @@ public partial class MainWindow
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _edgeTimer.Stop();
         _syncTimer.Stop();
+        StopWebCacheTimers();
         if (_displayDebounce != null)
         {
             _displayDebounce.Stop();

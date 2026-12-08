@@ -22,8 +22,19 @@
                   IsCheckable="True" IsChecked="True" Click="OnPlacementChanged"/>
       </ContextMenu>
     </Border.ContextMenu>
-    <DockPanel LastChildFill="True">
-      <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,5,0">
+    <Grid>
+    <Border x:Name="MusicCoverGlow" Margin="-10,-2" IsHitTestVisible="False"
+            CornerRadius="{Binding CornerRadius, ElementName=StatsBorder}"
+            Visibility="{Binding Visibility, ElementName=MusicContent}">
+      <Border.Background>
+        <RadialGradientBrush Center="0.24,0.48" GradientOrigin="0.24,0.48" RadiusX="0.85" RadiusY="1.7">
+          <GradientStop x:Name="MusicGlowCenter" Color="Transparent" Offset="0"/>
+          <GradientStop x:Name="MusicGlowEdge" Color="Transparent" Offset="1"/>
+        </RadialGradientBrush>
+      </Border.Background>
+    </Border>
+    <DockPanel x:Name="QuotaContent" LastChildFill="True">
+      <StackPanel x:Name="QuotaIndicators" DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,5,0">
         <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
           <Grid Width="20" Height="20" Margin="0,0,4,0">
             <Ellipse Margin="1" Stroke="#250078D4" StrokeThickness="1.7"/>
@@ -44,9 +55,14 @@
           <TextBlock x:Name="StatsCursorPct" Text="…" FontSize="11" FontWeight="SemiBold"
                      Foreground="#FF27303D" VerticalAlignment="Center"/>
         </StackPanel>
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <StackPanel x:Name="PaseoStatusChip" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
           <Ellipse x:Name="PaseoDot" Width="6" Height="6" Fill="#FF9098A3" Margin="0,0,4,0" VerticalAlignment="Center"/>
           <TextBlock x:Name="PaseoLabel" Text="Paseo" FontSize="10"
+                     Foreground="#FF626975" VerticalAlignment="Center"/>
+        </StackPanel>
+        <StackPanel x:Name="BotMuxStatusChip" Orientation="Horizontal" VerticalAlignment="Center">
+          <Ellipse x:Name="BotMuxDot" Width="6" Height="6" Fill="#FF9098A3" Margin="0,0,4,0" VerticalAlignment="Center"/>
+          <TextBlock x:Name="BotMuxLabel" Text="BotMux" FontSize="10"
                      Foreground="#FF626975" VerticalAlignment="Center"/>
         </StackPanel>
       </StackPanel>
@@ -71,6 +87,83 @@
         </Border>
       </Border>
     </DockPanel>
+    <DockPanel x:Name="MusicContent" Visibility="Collapsed" LastChildFill="True" MaxHeight="25">
+      <DockPanel.Resources>
+        <Style x:Key="MusicControlButton" TargetType="Button">
+          <Setter Property="Width" Value="21"/>
+          <Setter Property="Height" Value="19"/>
+          <Setter Property="Foreground" Value="#FF27303D"/>
+          <Setter Property="Background" Value="Transparent"/>
+          <Setter Property="Cursor" Value="Hand"/>
+          <Setter Property="Template">
+            <Setter.Value>
+              <ControlTemplate TargetType="Button">
+                <Border x:Name="MusicButtonBackground" Background="{TemplateBinding Background}" CornerRadius="5">
+                  <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                  <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="MusicButtonBackground" Property="Background" Value="#16000000"/>
+                  </Trigger>
+                  <Trigger Property="IsEnabled" Value="False">
+                    <Setter TargetName="MusicButtonBackground" Property="Opacity" Value="0.35"/>
+                  </Trigger>
+                </ControlTemplate.Triggers>
+              </ControlTemplate>
+            </Setter.Value>
+          </Setter>
+        </Style>
+      </DockPanel.Resources>
+      <Grid DockPanel.Dock="Left" Width="22" Height="22" Margin="0,0,5,0" VerticalAlignment="Center">
+        <Border CornerRadius="5" Background="#14000000">
+          <TextBlock Text="♪" Foreground="#FF556170" FontSize="13"
+                     HorizontalAlignment="Center" VerticalAlignment="Center"/>
+        </Border>
+        <Image x:Name="MusicArt" Stretch="UniformToFill">
+          <Image.Clip>
+            <RectangleGeometry Rect="0,0,22,22" RadiusX="5" RadiusY="5"/>
+          </Image.Clip>
+        </Image>
+      </Grid>
+      <StackPanel x:Name="MusicLevelBars" DockPanel.Dock="Left" Orientation="Horizontal"
+                  Height="14" Margin="0,0,7,0" VerticalAlignment="Center" IsHitTestVisible="False">
+        <StackPanel.Resources>
+          <Style TargetType="Border">
+            <Setter Property="Width" Value="2"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="Margin" Value="0,0,1.5,0"/>
+            <Setter Property="CornerRadius" Value="1.25"/>
+            <Setter Property="Background" Value="#FF607993"/>
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+          </Style>
+        </StackPanel.Resources>
+        <Border/><Border/><Border/><Border/><Border/><Border/>
+      </StackPanel>
+      <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="4,0,0,0" VerticalAlignment="Center">
+        <Button x:Name="MusicPreviousButton" Style="{StaticResource MusicControlButton}"
+                Click="OnMusicPrevious" ToolTip="上一首" AutomationProperties.Name="上一首">
+          <Path Width="8" Height="8" Stretch="Uniform" Fill="#FF394554" Data="M0,0 H1.5 V8 H0 Z M8,0 V8 L2,4 Z"/>
+        </Button>
+        <Button x:Name="MusicPauseButton" Style="{StaticResource MusicControlButton}"
+                Click="OnMusicPause" ToolTip="暂停" AutomationProperties.Name="暂停">
+          <Path Width="7" Height="8" Stretch="Fill" Fill="#FF394554" Data="M0,0 H2 V8 H0 Z M5,0 H7 V8 H5 Z"/>
+        </Button>
+        <Button x:Name="MusicNextButton" Style="{StaticResource MusicControlButton}"
+                Click="OnMusicNext" ToolTip="下一首" AutomationProperties.Name="下一首">
+          <Path Width="8" Height="8" Stretch="Uniform" Fill="#FF394554" Data="M8,0 H6.5 V8 H8 Z M0,0 V8 L6,4 Z"/>
+        </Button>
+      </StackPanel>
+      <StackPanel VerticalAlignment="Center">
+        <TextBlock x:Name="MusicTitle" FontSize="10" FontWeight="SemiBold" Foreground="#FF27303D"
+                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+        <TextBlock x:Name="MusicLyric" FontSize="8.5" Foreground="#FF52677D" Visibility="Collapsed"
+                   TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" LineHeight="10" LineStackingStrategy="BlockLineHeight"/>
+        <ProgressBar x:Name="MusicProgress" Height="1.5" Margin="0,0.5,0,0" BorderThickness="0"
+                     Background="#24607993" Foreground="#FF607993" Visibility="Hidden"
+                     Cursor="Hand" PreviewMouseLeftButtonDown="OnMusicSeek"/>
+      </StackPanel>
+    </DockPanel>
+    </Grid>
   </Border>
   <Popup x:Name="DetailPopup" Placement="Top"
          StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"

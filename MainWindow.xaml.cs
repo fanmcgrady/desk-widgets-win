@@ -51,10 +51,12 @@ public partial class MainWindow : Window
     private CyberNewsItem? _cyberNewsOpen;
     private bool _cyberNewsLoading;
     private bool _cyberWebReady;
-    private bool _cyberWebNavHooked;
+    private Microsoft.Web.WebView2.Wpf.WebView2? _cyberWeb;
+    private Task? _cyberWebInit;
     private bool _wereadWebReady;
     private bool _wereadNavigated;
     private Microsoft.Web.WebView2.Wpf.WebView2? _wereadWeb;
+    private Task? _wereadWebInit;
     /// <summary>详情导航代数：连按切换时只认最新一次。</summary>
     private int _cyberWebNavEpoch;
     private string? _cyberWebTargetUrl;

@@ -252,6 +252,8 @@ public partial class MainWindow
         {
             var items = await _cyberNews.RefreshAsync(force);
             UpdateCyberBadge();
+            if (_tab != TabMode.Cyber)
+                return;
             if (_cyberListMode == CyberListMode.Sources)
             {
                 CyberNewsHint.Text = $"{_cyberNews.Sources.Count} 个源";
@@ -260,14 +262,16 @@ public partial class MainWindow
             if (_cyberListMode != CyberListMode.Hot) return;
             ShowCyberHotList(items);
             // 进页/刷新后若还没打开详情，默认看第一条
-            if (_tab == TabMode.Cyber)
-                TryOpenFirstCyberNewsIfEmpty();
+            TryOpenFirstCyberNewsIfEmpty();
         }
         catch
         {
-            CyberNewsHint.Text = "拉取失败";
-            if (_cyberListMode == CyberListMode.Hot && CyberNewsList.Items.Count == 0)
-                ShowCyberHotList(Array.Empty<CyberNewsItem>());
+            if (_tab == TabMode.Cyber)
+            {
+                CyberNewsHint.Text = "拉取失败";
+                if (_cyberListMode == CyberListMode.Hot && CyberNewsList.Items.Count == 0)
+                    ShowCyberHotList(Array.Empty<CyberNewsItem>());
+            }
         }
         finally
         {
@@ -364,7 +368,7 @@ public partial class MainWindow
 
     private void HideCyberNewsDetail()
     {
-        if (_cyberNewsOpen is null && _cyberWebTargetUrl is null && CyberNewsWeb.Visibility == Visibility.Collapsed)
+        if (_cyberNewsOpen is null && _cyberWebTargetUrl is null && _cyberWeb?.Visibility != Visibility.Visible)
             return;
 
         _cyberNewsOpen = null;
@@ -378,8 +382,24 @@ public partial class MainWindow
         BtnCyberNewsWeixin.Visibility = Visibility.Collapsed;
         CyberNewsWebHint.Text = "→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑上翻";
         CyberNewsWebHint.Visibility = Visibility.Visible;
-        CyberNewsWeb.Visibility = Visibility.Collapsed;
-        BlankCyberWeb(CyberNewsWeb);
+        if (_cyberWeb is { } web)
+        {
+            web.Visibility = Visibility.Collapsed;
+            BlankCyberWeb(web);
+        }
+    }
+
+    private void UnloadCyberWeb()
+    {
+        if (_cyberWeb is not { } web)
+            return;
+
+        _cyberWeb = null;
+        _cyberWebInit = null;
+        _cyberWebReady = false;
+        HideCyberNewsDetail();
+        CyberNewsWebHost.Children.Remove(web);
+        web.Dispose();
     }
 
     private static void BlankCyberWeb(Microsoft.Web.WebView2.Wpf.WebView2 web)
@@ -399,8 +419,7 @@ public partial class MainWindow
     private void ScrollCyberNewsPage(bool forward)
     {
         if (_tab != TabMode.Cyber || _cyberNewsOpen == null) return;
-        var web = CyberNewsWeb;
-        if (web.CoreWebView2 == null || web.Visibility != Visibility.Visible) return;
+        if (_cyberWeb is not { CoreWebView2: not null, Visibility: Visibility.Visible } web) return;
 
         // 按住方向键时系统会连发；略作间隔，避免一秒钟滚出十几格。
         // 间隔短于 Chromium 滚轮动画时长，连续格会接在同一段滑动上，而不是一跳一跳。
@@ -601,40 +620,54 @@ public partial class MainWindow
 
     private async Task EnsureCyberWebAsync()
     {
-        if (_cyberWebReady && CyberNewsWeb.CoreWebView2 != null) return;
+        if (_cyberWeb is null)
+        {
+            _cyberWeb = new Microsoft.Web.WebView2.Wpf.WebView2
+            {
+                Visibility = Visibility.Collapsed,
+                DefaultBackgroundColor = System.Drawing.Color.White
+            };
+            _cyberWeb.PreviewGotKeyboardFocus += WebView_PreviewGotKeyboardFocus;
+            CyberNewsWebHost.Children.Add(_cyberWeb);
+        }
+        var web = _cyberWeb;
+        if (_cyberWebReady && web.CoreWebView2 is not null)
+            return;
+
+        var initialization = _cyberWebInit ??= InitializeCyberWebAsync(web);
+        await initialization;
+        if (ReferenceEquals(_cyberWebInit, initialization) && !_cyberWebReady)
+            _cyberWebInit = null;
+    }
+
+    private async Task InitializeCyberWebAsync(Microsoft.Web.WebView2.Wpf.WebView2 web)
+    {
         try
         {
-            await CyberNewsWeb.EnsureCoreWebView2Async();
-            if (CyberNewsWeb.CoreWebView2 == null) return;
-            var settings = CyberNewsWeb.CoreWebView2.Settings;
+            await web.EnsureCoreWebView2Async();
+            if (!ReferenceEquals(web, _cyberWeb) || web.CoreWebView2 is not { } core) return;
+            var settings = core.Settings;
             settings.AreDefaultContextMenusEnabled = true;
             settings.IsStatusBarEnabled = false;
             settings.AreDevToolsEnabled = false;
             settings.IsZoomControlEnabled = true;
-            CyberNewsWeb.ZoomFactor = 1.0;
-            CyberNewsWeb.CoreWebView2.NewWindowRequested += (_, e) =>
+            web.ZoomFactor = 1.0;
+            try { await core.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script); }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException) { /* Articles can still load. */ }
+            if (!ReferenceEquals(web, _cyberWeb)) return;
+            core.NewWindowRequested += (_, e) =>
             {
                 e.Handled = true;
                 if (IsHttpOrHttps(e.Uri))
                     OpenExternalUrl(e.Uri);
             };
-            if (!_cyberWebNavHooked)
-            {
-                _cyberWebNavHooked = true;
-                CyberNewsWeb.CoreWebView2.NavigationCompleted += CyberWeb_NavigationCompleted;
-                _ = CyberNewsWeb.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(CyberPageCleaner.Script);
-                try
-                {
-                    await CyberNewsWeb.CoreWebView2.CallDevToolsProtocolMethodAsync(
-                        "Emulation.clearDeviceMetricsOverride", "{}");
-                }
-                catch { /* ignore */ }
-            }
+            core.NavigationCompleted += CyberWeb_NavigationCompleted;
             _cyberWebReady = true;
         }
         catch
         {
-            _cyberWebReady = false;
+            if (ReferenceEquals(web, _cyberWeb))
+                _cyberWebReady = false;
         }
     }
 
@@ -647,9 +680,8 @@ public partial class MainWindow
             if (e.IsSuccess && sender is Microsoft.Web.WebView2.Core.CoreWebView2 core)
                 _ = core.ExecuteScriptAsync("window.__dwSweep&&window.__dwSweep()");
 
-            if (!ReferenceEquals(sender, CyberNewsWeb.CoreWebView2)) return;
-            if (_tab != TabMode.Cyber || _cyberNewsOpen == null) return;
-            var src = CyberNewsWeb.CoreWebView2?.Source;
+            if (_cyberWeb is not { } web || !ReferenceEquals(sender, web.CoreWebView2) || _cyberNewsOpen == null) return;
+            var src = web.CoreWebView2?.Source;
             if (string.IsNullOrEmpty(src) || src.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
                 return;
             if (!string.IsNullOrEmpty(_cyberWebTargetUrl)
@@ -659,13 +691,15 @@ public partial class MainWindow
             if (e.IsSuccess)
             {
                 CyberNewsWebHint.Visibility = Visibility.Collapsed;
-                CyberNewsWeb.Visibility = Visibility.Visible;
+                web.Visibility = Visibility.Visible;
             }
             else
             {
                 CyberNewsWebHint.Text = "页面加载失败，可点「浏览器」打开";
                 CyberNewsWebHint.Visibility = Visibility.Visible;
             }
+            if (_tab != TabMode.Cyber)
+                _ = SuspendInactiveWebViewAsync(web, TabMode.Cyber);
         }
         catch { /* ignore */ }
     }
@@ -720,21 +754,21 @@ public partial class MainWindow
         await EnsureCyberWebAsync();
         if (epoch != _cyberWebNavEpoch) return;
 
-        if (CyberNewsWeb.CoreWebView2 == null)
+        if (_cyberWeb is not { CoreWebView2: not null } web)
         {
             CyberNewsWebHint.Text = "WebView 不可用，请点「浏览器」打开";
             CyberNewsWebHint.Visibility = Visibility.Visible;
-            CyberNewsWeb.Visibility = Visibility.Collapsed;
             return;
         }
 
         CyberNewsWebHint.Text = "加载中…";
         CyberNewsWebHint.Visibility = Visibility.Visible;
-        CyberNewsWeb.Visibility = Visibility.Visible;
+        web.Visibility = Visibility.Visible;
         try
         {
-            var core = CyberNewsWeb.CoreWebView2;
-            CyberNewsWeb.ZoomFactor = 1.0;
+            var core = web.CoreWebView2;
+            core.Resume();
+            web.ZoomFactor = 1.0;
             try { core.Stop(); } catch { /* ignore */ }
 
             var cur = core.Source ?? "";

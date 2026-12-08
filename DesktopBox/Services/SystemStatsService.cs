@@ -11,6 +11,9 @@ internal sealed class SystemStatsService : IDisposable
     private readonly Dispatcher _dispatcher;
     private bool _started;
     private bool _suspended;
+    private bool _botMuxReading;
+    private long _nextBotMuxRead;
+    private LocalServiceStatus _botMux = LocalServiceStatus.Unknown;
 
     public event EventHandler<SystemStatsSample>? Sampled;
 
@@ -39,6 +42,7 @@ internal sealed class SystemStatsService : IDisposable
         _ = CursorUsageService.PeekAndRefresh();
         _ = CodexUsageService.PeekAndRefresh();
         _ = PaseoStatusService.PeekAndRefresh();
+        _ = RefreshBotMuxAsync();
         _timer.Start();
         PublishSample();
     }
@@ -71,6 +75,7 @@ internal sealed class SystemStatsService : IDisposable
         PublishSample();
         _ = CodexUsageService.PeekAndRefresh();
         _ = PaseoStatusService.PeekAndRefresh();
+        _ = RefreshBotMuxAsync();
     }
 
     public void Dispose()
@@ -114,6 +119,7 @@ internal sealed class SystemStatsService : IDisposable
             _ = CursorUsageService.PeekAndRefresh();
             _ = CodexUsageService.PeekAndRefresh();
             _ = PaseoStatusService.PeekAndRefresh();
+            _ = RefreshBotMuxAsync();
             PublishSample();
         }
         catch
@@ -124,18 +130,36 @@ internal sealed class SystemStatsService : IDisposable
 
     private void PublishSample()
     {
-        if (_suspended) return;
+        if (_suspended || !_started) return;
         try
         {
             var usage = CursorUsageService.Cached;
             var codex = CodexUsageService.Cached;
             var uptime = TimeSpan.FromMilliseconds(GetTickCount64());
             var paseo = PaseoStatusService.Cached;
-            Sampled?.Invoke(this, new SystemStatsSample(usage, uptime, paseo, codex));
+            Sampled?.Invoke(this, new SystemStatsSample(usage, uptime, paseo, codex, _botMux));
         }
         catch
         {
             // ignore
+        }
+    }
+
+    private async Task RefreshBotMuxAsync()
+    {
+        if (_botMuxReading || Environment.TickCount64 < _nextBotMuxRead)
+            return;
+
+        _botMuxReading = true;
+        try
+        {
+            _botMux = await Task.Run(BotMuxStatusService.Probe);
+            PublishSample();
+        }
+        finally
+        {
+            _botMuxReading = false;
+            _nextBotMuxRead = Environment.TickCount64 + 30_000;
         }
     }
 
@@ -155,5 +179,6 @@ internal sealed class SystemStatsService : IDisposable
 internal readonly record struct SystemStatsSample(
     CursorUsageInfo Cursor,
     TimeSpan Uptime,
-    PaseoStatusInfo Paseo,
-    CodexUsageInfo Codex);
+    LocalServiceStatus Paseo,
+    CodexUsageInfo Codex,
+    LocalServiceStatus BotMux);

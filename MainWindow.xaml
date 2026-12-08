@@ -17,6 +17,15 @@
         PreviewKeyDown="Window_PreviewKeyDown"
         PreviewMouseDown="Window_PreviewMouseDown">
   <Window.Resources>
+    <!-- WebView2 的原生窗口是矩形，内边距给外侧圆角留出空间。 -->
+    <Style x:Key="WebViewFrame" TargetType="Border">
+      <Setter Property="Background" Value="{StaticResource Panel}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="Padding" Value="4"/>
+      <Setter Property="UseLayoutRounding" Value="True"/>
+    </Style>
     <!-- 覆盖 MD 默认大按钮，侧栏内按钮默认透明文字 -->
     <Style TargetType="Button">
       <Setter Property="Background" Value="Transparent"/>
@@ -196,7 +205,7 @@
           <TextBlock x:Name="TabFileText" Text="文件" FontSize="13" Foreground="{StaticResource Muted}"/>
         </Border>
         <Border x:Name="TabWereadBorder" BorderThickness="0,0,0,2" BorderBrush="Transparent"
-                Cursor="Hand" Background="Transparent"
+                Margin="0,0,8,0" Cursor="Hand" Background="Transparent"
                 MouseLeftButtonUp="TabWeread_Click" Padding="0,0,0,6" ToolTip="微信读书 · Alt+7">
           <TextBlock x:Name="TabWereadText" Text="读书" FontSize="13" Foreground="{StaticResource Muted}"/>
         </Border>
@@ -418,17 +427,13 @@
                              VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
                              Text="→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑/Shift+空格上翻"/>
                 </DockPanel>
-                <Border CornerRadius="6" ClipToBounds="True" Background="{StaticResource Panel}">
-                  <Grid>
+                <Grid Background="{StaticResource Panel}">
                     <TextBlock x:Name="CyberNewsWebHint"
                                Text="→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑上翻"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Foreground="{StaticResource Muted}" FontSize="12.5"/>
-                    <wv2:WebView2 x:Name="CyberNewsWeb"
-                                  DefaultBackgroundColor="#FFFFFFFF"
-                                  Visibility="Collapsed"/>
-                  </Grid>
-                </Border>
+                    <Grid x:Name="CyberNewsWebHost"/>
+                </Grid>
               </DockPanel>
             </Border>
             </Grid>
@@ -570,8 +575,7 @@
                           Click="BtnMailReply_Click"/>
                 </StackPanel>
               </DockPanel>
-              <Border Background="{StaticResource Panel}" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1"
-                      Padding="16,14" ClipToBounds="True">
+              <Border Style="{StaticResource WebViewFrame}" Padding="16,14">
                 <DockPanel>
                   <StackPanel DockPanel.Dock="Top">
                     <TextBlock x:Name="MailReadSubject" FontSize="16" FontWeight="SemiBold"
@@ -773,8 +777,7 @@
                       ToolTip="用系统浏览器打开微信读书"/>
             </StackPanel>
           </DockPanel>
-          <Border Background="{StaticResource Panel}" CornerRadius="8"
-                  BorderBrush="{StaticResource Line}" BorderThickness="1" ClipToBounds="True">
+          <Border Style="{StaticResource WebViewFrame}">
             <Grid x:Name="WereadWebHost">
               <TextBlock x:Name="WereadHint" Text="首次打开需微信扫码登录，登录态会保留在本机。"
                          Foreground="{StaticResource Muted}" FontSize="12"
@@ -814,11 +817,10 @@
                        PreviewKeyDown="AgentInput_PreviewKeyDown"/>
             </Border>
           </DockPanel>
-          <Border Background="{StaticResource Panel}" CornerRadius="8"
-                  BorderBrush="{StaticResource Line}" BorderThickness="1" ClipToBounds="True">
+          <Border Style="{StaticResource WebViewFrame}" Background="{StaticResource Bg}">
             <wv2:WebView2 x:Name="AgentTimeline"
                           Focusable="False"
-                          DefaultBackgroundColor="#FFFFFFFF"/>
+                          DefaultBackgroundColor="#FFF4F6F9"/>
           </Border>
         </DockPanel>
 

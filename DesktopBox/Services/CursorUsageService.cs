@@ -21,6 +21,12 @@ internal static class CursorUsageService
     private static CursorUsageInfo _cached = LoadDiskCache();
     private static DateTime _nextFetchUtc = DateTime.MinValue;
     private static int _busy;
+    private static bool _liveReading;
+
+    public static (bool Refreshing, bool Live) RefreshState
+    {
+        get { lock (Gate) return (Volatile.Read(ref _busy) != 0, _liveReading); }
+    }
 
     private static string CachePath =>
         Path.Combine(AppConfig.ConfigDirectory, "cursor-usage.json");
@@ -51,6 +57,9 @@ internal static class CursorUsageService
                     lock (Gate)
                     {
                         // 失败时保留上一次成功值，避免底栏空白
+                        _liveReading = info.State == CursorUsageState.Ok;
+                        if (_liveReading)
+                            info = info with { UpdatedAt = DateTimeOffset.UtcNow };
                         if (info.State == CursorUsageState.Ok
                             || _cached.State != CursorUsageState.Ok)
                             _cached = info;
@@ -66,6 +75,7 @@ internal static class CursorUsageService
                 {
                     lock (Gate)
                     {
+                        _liveReading = false;
                         if (_cached.State == CursorUsageState.Unknown)
                             _cached = CursorUsageInfo.Unavailable;
                         _nextFetchUtc = DateTime.UtcNow + RefreshIntervalFail;
@@ -339,7 +349,8 @@ internal static class CursorUsageService
             var resetAt = root.TryGetProperty("resetAt", out var at) ? at.GetString() : null;
             return new(CursorUsageState.Ok, pct, msg, hint, resetAt, ReadText(root, "planName"),
                 ReadText(root, "quotaLabel"), ReadPercent(root, "autoPercent"), ReadPercent(root, "apiPercent"),
-                ReadPercent(root, "grokPercent"), ReadText(root, "grokResetAt"));
+                ReadPercent(root, "grokPercent"), ReadText(root, "grokResetAt"),
+                root.TryGetProperty("savedAt", out var saved) && saved.ValueKind == JsonValueKind.String && saved.TryGetDateTimeOffset(out var stamp) ? stamp : null);
         }
         catch
         {
@@ -364,7 +375,7 @@ internal static class CursorUsageService
                 apiPercent = info.ApiPercent,
                 grokPercent = info.GrokPercent,
                 grokResetAt = info.GrokResetAt,
-                savedAt = DateTime.UtcNow,
+                savedAt = info.UpdatedAt,
             });
             File.WriteAllText(CachePath, json);
         }
@@ -650,7 +661,8 @@ internal readonly record struct CursorUsageInfo(
     double? AutoPercent = null,
     double? ApiPercent = null,
     double? GrokPercent = null,
-    string? GrokResetAt = null)
+    string? GrokResetAt = null,
+    DateTimeOffset? UpdatedAt = null)
 {
     public static CursorUsageInfo Unknown => new(CursorUsageState.Unknown, -1, "", null);
     public static CursorUsageInfo Unavailable => new(CursorUsageState.Unavailable, -1, "", null);

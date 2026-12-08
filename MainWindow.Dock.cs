@@ -525,10 +525,11 @@ public partial class MainWindow
     {
         if (_webHeld) return;
         _webHeld = true;
-        _cyberVis = CyberNewsWeb.Visibility;
+        _cyberVis = _cyberWeb?.Visibility ?? Visibility.Collapsed;
         _mailVis = MailReadHtml.Visibility;
         _agentVis = AgentTimeline.Visibility;
-        CyberNewsWeb.Visibility = Visibility.Collapsed;
+        if (_cyberWeb is { } cyber)
+            cyber.Visibility = Visibility.Collapsed;
         MailReadHtml.Visibility = Visibility.Collapsed;
         AgentTimeline.Visibility = Visibility.Collapsed;
     }
@@ -537,7 +538,8 @@ public partial class MainWindow
     {
         if (!_webHeld) return;
         _webHeld = false;
-        CyberNewsWeb.Visibility = _cyberVis;
+        if (_cyberWeb is { } cyber)
+            cyber.Visibility = _cyberVis;
         MailReadHtml.Visibility = _mailVis;
         AgentTimeline.Visibility = _agentVis;
     }
@@ -1262,7 +1264,6 @@ public partial class MainWindow
         AgentTimeline.Focusable = false;
         KeyboardNavigation.SetIsTabStop(AgentTimeline, false);
         AgentTimeline.PreviewGotKeyboardFocus += WebView_PreviewGotKeyboardFocus;
-        CyberNewsWeb.PreviewGotKeyboardFocus += WebView_PreviewGotKeyboardFocus;
     }
 
     private void WebView_PreviewGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)

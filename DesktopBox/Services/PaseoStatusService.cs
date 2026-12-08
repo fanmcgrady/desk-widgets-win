@@ -8,19 +8,19 @@ namespace DesktopBox.Services;
 internal static class PaseoStatusService
 {
     private static readonly object Gate = new();
-    private static PaseoStatusInfo _cached = PaseoStatusInfo.Unknown;
+    private static LocalServiceStatus _cached = LocalServiceStatus.Unknown;
     private static DateTime _nextFetchUtc = DateTime.MinValue;
     private static int _busy;
 
     public static event Action? Updated;
 
-    public static PaseoStatusInfo Cached
+    public static LocalServiceStatus Cached
     {
         get { lock (Gate) return _cached; }
     }
 
     /// <summary>节流后台刷新；立刻返回缓存。</summary>
-    public static PaseoStatusInfo PeekAndRefresh()
+    public static LocalServiceStatus PeekAndRefresh()
     {
         var now = DateTime.UtcNow;
         bool due;
@@ -44,8 +44,8 @@ internal static class PaseoStatusService
                 {
                     lock (Gate)
                     {
-                        if (_cached.State == PaseoRunState.Unknown)
-                            _cached = PaseoStatusInfo.Stopped;
+                        if (_cached.State == LocalServiceRunState.Unknown)
+                            _cached = LocalServiceStatus.Stopped;
                         _nextFetchUtc = DateTime.UtcNow + NextDelay();
                     }
                 }
@@ -62,7 +62,7 @@ internal static class PaseoStatusService
 
     private static TimeSpan NextDelay() => TimeSpan.FromMinutes(3);
 
-    private static PaseoStatusInfo ProbeFromWsl()
+    private static LocalServiceStatus ProbeFromWsl()
     {
         // 1) health：最干净
         var health = RunWsl(
@@ -76,8 +76,8 @@ internal static class PaseoStatusService
                 if (doc.RootElement.TryGetProperty("status", out var st)
                     && string.Equals(st.GetString(), "ok", StringComparison.OrdinalIgnoreCase))
                 {
-                    return new PaseoStatusInfo(
-                        PaseoRunState.Running,
+                    return new LocalServiceStatus(
+                        LocalServiceRunState.Running,
                         "运行",
                         "WSL · http://127.0.0.1:6767/api/health");
                 }
@@ -95,16 +95,16 @@ internal static class PaseoStatusService
         if (!string.IsNullOrWhiteSpace(pgrep)
             && pgrep.Contains("paseo", StringComparison.OrdinalIgnoreCase))
         {
-            return new PaseoStatusInfo(
-                PaseoRunState.Running,
+            return new LocalServiceStatus(
+                LocalServiceRunState.Running,
                 "运行",
                 "WSL · 进程在，health 未响应");
         }
 
-        return new PaseoStatusInfo(PaseoRunState.Stopped, "未启动", "WSL 内未探测到 Paseo daemon");
+        return new LocalServiceStatus(LocalServiceRunState.Stopped, "未启动", "WSL 内未探测到 Paseo daemon");
     }
 
-    private static string? RunWsl(string bashLc, TimeSpan timeout)
+    internal static string? RunWsl(string bashLc, TimeSpan timeout, string? distribution = null)
     {
         try
         {
@@ -117,6 +117,11 @@ internal static class PaseoStatusService
                 CreateNoWindow = true,
                 StandardOutputEncoding = Encoding.UTF8,
             };
+            if (distribution is not null)
+            {
+                psi.ArgumentList.Add("-d");
+                psi.ArgumentList.Add(distribution);
+            }
             psi.ArgumentList.Add("-e");
             psi.ArgumentList.Add("bash");
             psi.ArgumentList.Add("-lc");
@@ -142,15 +147,15 @@ internal static class PaseoStatusService
     }
 }
 
-internal enum PaseoRunState
+internal enum LocalServiceRunState
 {
     Unknown,
     Running,
     Stopped,
 }
 
-internal readonly record struct PaseoStatusInfo(PaseoRunState State, string Label, string? Detail)
+internal readonly record struct LocalServiceStatus(LocalServiceRunState State, string Label, string? Detail)
 {
-    public static PaseoStatusInfo Unknown => new(PaseoRunState.Unknown, "…", null);
-    public static PaseoStatusInfo Stopped => new(PaseoRunState.Stopped, "未启动", null);
+    public static LocalServiceStatus Unknown => new(LocalServiceRunState.Unknown, "…", null);
+    public static LocalServiceStatus Stopped => new(LocalServiceRunState.Stopped, "未启动", null);
 }

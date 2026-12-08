@@ -913,6 +913,7 @@ public partial class MainWindow
         Paint(TabFileBorder, TabFileText, _tab == TabMode.File);
 
         var leaveWeread = WereadPanel.Visibility == Visibility.Visible && _tab != TabMode.Read;
+        var leaveCyber = CyberNewsPanel.Visibility == Visibility.Visible && _tab != TabMode.Cyber;
 
         NotePanel.Visibility = _tab == TabMode.Note ? Visibility.Visible : Visibility.Collapsed;
         TodoPanel.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;
@@ -923,14 +924,11 @@ public partial class MainWindow
         FilePanel.Visibility = _tab == TabMode.File ? Visibility.Visible : Visibility.Collapsed;
         // 日历只在「待办事项」显示
         CalendarHost.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;
-        if (_tab != TabMode.Cyber)
-            HideCyberNewsDetail();
-        if (leaveWeread)
-            UnloadWereadWeb();
+        ScheduleInactiveWebViews(leaveCyber, leaveWeread);
         if (_expanded) PlaceExpanded();
     }
 
-    /// <summary>离开读书页即销毁 WebView2 进程，登录目录仍保留，下次进页再懒加载。</summary>
+    /// <summary>释放空闲阅读器，保留 WebView2 登录目录。</summary>
     private void UnloadWereadWeb()
     {
         if (_wereadWeb is not null)
@@ -945,6 +943,7 @@ public partial class MainWindow
         }
 
         _wereadWebReady = false;
+        _wereadWebInit = null;
         _wereadNavigated = false;
         WereadHint.Text = "再次进入时加载微信读书。";
         WereadHint.Visibility = Visibility.Visible;

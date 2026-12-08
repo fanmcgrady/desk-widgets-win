@@ -404,11 +404,11 @@ public partial class MainWindow
 
     private async Task EnterWereadTabAsync()
     {
-        // 进读书页强制满屏重定位（与网安一致）
-        _lastPlaceX = int.MinValue;
-        if (_expanded) PlaceExpanded();
-        WereadHint.Text = "正在打开微信读书…";
-        WereadHint.Visibility = Visibility.Visible;
+        if (!_wereadNavigated)
+        {
+            WereadHint.Text = "正在打开微信读书…";
+            WereadHint.Visibility = Visibility.Visible;
+        }
         await EnsureWereadWebAsync();
     }
 
@@ -430,75 +430,92 @@ public partial class MainWindow
 
     private async Task EnsureWereadWebAsync()
     {
+        if (_wereadWeb is null)
+        {
+            _wereadWeb = new Microsoft.Web.WebView2.Wpf.WebView2
+            {
+                Visibility = Visibility.Collapsed,
+                DefaultBackgroundColor = System.Drawing.Color.White
+            };
+            WereadWebHost.Children.Add(_wereadWeb);
+        }
+        var web = _wereadWeb;
+        if (!_wereadWebReady)
+        {
+            var initialization = _wereadWebInit ??= InitializeWereadWebAsync(web);
+            await initialization;
+            if (ReferenceEquals(_wereadWebInit, initialization) && !_wereadWebReady)
+                _wereadWebInit = null;
+        }
+
+        if (ReferenceEquals(web, _wereadWeb) && _wereadWebReady && !_wereadNavigated && web.CoreWebView2 is { } core)
+        {
+            try
+            {
+                core.Resume();
+                core.Navigate(WereadHomeUrl);
+                _wereadNavigated = true;
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or COMException)
+            {
+                WereadHint.Text = "页面加载失败，可点「刷新」或「浏览器」。";
+                WereadHint.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private async Task InitializeWereadWebAsync(Microsoft.Web.WebView2.Wpf.WebView2 web)
+    {
         try
         {
-            if (_wereadWeb is null)
+            var dataDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DeskWidgets",
+                "WereadWebView2");
+            Directory.CreateDirectory(dataDir);
+            var env = await CoreWebView2Environment.CreateAsync(userDataFolder: dataDir);
+            if (!ReferenceEquals(web, _wereadWeb)) return;
+            await web.EnsureCoreWebView2Async(env);
+            if (!ReferenceEquals(web, _wereadWeb)) return;
+            if (web.CoreWebView2 is not { } core)
             {
-                _wereadWeb = new Microsoft.Web.WebView2.Wpf.WebView2
-                {
-                    Visibility = Visibility.Collapsed,
-                    DefaultBackgroundColor = System.Drawing.Color.White
-                };
-                WereadWebHost.Children.Add(_wereadWeb);
+                WereadHint.Text = "未安装 WebView2 Runtime，可点「浏览器」打开。";
+                return;
             }
 
-            if (!_wereadWebReady || _wereadWeb.CoreWebView2 is null)
+            var settings = core.Settings;
+            settings.AreDefaultContextMenusEnabled = true;
+            settings.IsStatusBarEnabled = false;
+            settings.AreDevToolsEnabled = false;
+            settings.IsZoomControlEnabled = true;
+            web.ZoomFactor = 1.0;
+            core.NewWindowRequested += (_, e) =>
             {
-                var dataDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "DeskWidgets",
-                    "WereadWebView2");
-                Directory.CreateDirectory(dataDir);
-                var env = await CoreWebView2Environment.CreateAsync(userDataFolder: dataDir);
-                await _wereadWeb.EnsureCoreWebView2Async(env);
-                if (_wereadWeb.CoreWebView2 is null)
+                e.Handled = true;
+                if (IsHttpOrHttps(e.Uri))
+                    OpenExternalUrl(e.Uri);
+            };
+            core.NavigationCompleted += (_, e) =>
+            {
+                if (!ReferenceEquals(web, _wereadWeb)) return;
+                if (e.IsSuccess)
                 {
-                    WereadHint.Text = "未安装 WebView2 Runtime，可点「浏览器」打开。";
-                    return;
+                    WereadHint.Visibility = Visibility.Collapsed;
+                    web.Visibility = Visibility.Visible;
                 }
-
-                var settings = _wereadWeb.CoreWebView2.Settings;
-                settings.AreDefaultContextMenusEnabled = true;
-                settings.IsStatusBarEnabled = false;
-                settings.AreDevToolsEnabled = false;
-                settings.IsZoomControlEnabled = true;
-                _wereadWeb.ZoomFactor = 1.0;
-                _wereadWeb.CoreWebView2.NewWindowRequested += (_, e) =>
+                else
                 {
-                    e.Handled = true;
-                    if (IsHttpOrHttps(e.Uri))
-                        OpenExternalUrl(e.Uri);
-                };
-                _wereadWeb.CoreWebView2.NavigationCompleted += (_, e) =>
-                {
-                    if (_tab != TabMode.Read || _wereadWeb is null) return;
-                    if (e.IsSuccess)
-                    {
-                        WereadHint.Visibility = Visibility.Collapsed;
-                        _wereadWeb.Visibility = Visibility.Visible;
-                    }
-                    else
-                    {
-                        WereadHint.Text = "页面加载失败，可点「刷新」或「浏览器」。";
-                        WereadHint.Visibility = Visibility.Visible;
-                    }
-                };
-                _wereadWebReady = true;
-            }
-
-            if (!_wereadNavigated && _wereadWeb.CoreWebView2 != null)
-            {
-                _wereadNavigated = true;
-                _wereadWeb.CoreWebView2.Navigate(WereadHomeUrl);
-            }
-            else if (_wereadWeb.CoreWebView2 != null)
-            {
-                WereadHint.Visibility = Visibility.Collapsed;
-                _wereadWeb.Visibility = Visibility.Visible;
-            }
+                    WereadHint.Text = "页面加载失败，可点「刷新」或「浏览器」。";
+                    WereadHint.Visibility = Visibility.Visible;
+                }
+                if (_tab != TabMode.Read)
+                    _ = SuspendInactiveWebViewAsync(web, TabMode.Read);
+            };
+            _wereadWebReady = true;
         }
         catch (Exception ex)
         {
+            if (!ReferenceEquals(web, _wereadWeb)) return;
             _wereadWebReady = false;
             WereadHint.Text = "无法启动阅读页：" + ShortErr(ex);
             WereadHint.Visibility = Visibility.Visible;
@@ -508,9 +525,6 @@ public partial class MainWindow
     private async Task EnterCyberTabAsync()
     {
         StyleCyberModeTabs();
-        // 进网安页强制满屏重定位（避免沿用其它页签的 560 宽）
-        _lastPlaceX = int.MinValue;
-        if (_expanded) PlaceExpanded();
         ScheduleShellFocusReclaim(when: () => _tab == TabMode.Cyber);
 
         if (_cyberListMode == CyberListMode.Sources)
@@ -524,9 +538,8 @@ public partial class MainWindow
             return;
         }
 
-        _ = EnsureCyberWebAsync();
         // ShowCyberHot… 里若联网刷新，结束时会自己打开第一条；这里只在未刷新时补一次
-        var willFetch = _cyberNews.CachedUnread.Count == 0 || _cyberNews.IsFetchDue;
+        var willFetch = _cyberNews.CachedCount == 0 || _cyberNews.IsFetchDue;
         await ShowCyberHotFromCacheThenMaybeFetchAsync();
         if (!willFetch)
             TryOpenFirstCyberNewsIfEmpty();

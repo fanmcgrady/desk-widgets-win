@@ -18,6 +18,12 @@ internal static class CodexUsageService
     private static CodexUsageInfo _cached = LoadDiskCache();
     private static DateTime _nextFetchUtc = DateTime.MinValue;
     private static int _busy;
+    private static bool _liveReading;
+
+    public static (bool Refreshing, bool Live) RefreshState
+    {
+        get { lock (Gate) return (Volatile.Read(ref _busy) != 0, _liveReading); }
+    }
 
     private static readonly TimeSpan RefreshIntervalOk = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan RefreshIntervalFail = TimeSpan.FromMinutes(5);
@@ -48,6 +54,9 @@ internal static class CodexUsageService
                     var info = Fetch();
                     lock (Gate)
                     {
+                        _liveReading = info.State == CodexUsageState.Ok;
+                        if (_liveReading)
+                            info = info with { UpdatedAt = DateTimeOffset.UtcNow };
                         if (info.State == CodexUsageState.Ok
                             || _cached.State != CodexUsageState.Ok)
                             _cached = info;
@@ -63,6 +72,7 @@ internal static class CodexUsageService
                 {
                     lock (Gate)
                     {
+                        _liveReading = false;
                         if (_cached.State == CodexUsageState.Unknown)
                             _cached = CodexUsageInfo.Failed("失败", "用量接口没有返回");
                         _nextFetchUtc = DateTime.UtcNow + RefreshIntervalFail;
@@ -350,7 +360,8 @@ internal static class CodexUsageService
                 ReadString(root, "primaryReset"),
                 ReadString(root, "weekResetText"),
                 "",
-                ReadString(root, "model"));
+                ReadString(root, "model"),
+                root.TryGetProperty("savedAt", out var saved) && saved.ValueKind == JsonValueKind.String && saved.TryGetDateTimeOffset(out var stamp) ? stamp : null);
         }
         catch
         {
@@ -374,7 +385,7 @@ internal static class CodexUsageService
                 primaryReset = info.PrimaryReset,
                 weekResetText = info.WeekResetText,
                 model = info.Model,
-                savedAt = DateTime.UtcNow,
+                savedAt = info.UpdatedAt,
             });
             File.WriteAllText(CachePath, json);
         }
@@ -440,7 +451,8 @@ internal readonly record struct CodexUsageInfo(
     string PrimaryReset,
     string WeekResetText,
     string Message,
-    string Model = "")
+    string Model = "",
+    DateTimeOffset? UpdatedAt = null)
 {
     public static CodexUsageInfo Unknown => new(
         CodexUsageState.Unknown, -1, -1, "…", "读取中", "", "", "", "");

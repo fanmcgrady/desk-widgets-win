@@ -134,7 +134,7 @@ public partial class MainWindow
             Background = MediaBrushes.Transparent,
             BorderBrush = line,
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(10, 10, 8, 10),
+            Padding = new Thickness(8, 4, 7, 4),
             Tag = todo,
             Cursor = todo.Done ? WpfCursors.Arrow : WpfCursors.SizeAll,
             ToolTip = todo.Done ? null : "拖拽调整顺序",
@@ -167,20 +167,20 @@ public partial class MainWindow
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        // 外层加大点击区域；内层才是方框（笔记待办行较高，容易点偏）
+        // 紧凑显示时，外层仍留出比方框更大的点击区。
         var checkHit = new Border
         {
-            Width = 28,
-            Height = 28,
+            Width = 24,
+            Height = 24,
             Background = MediaBrushes.Transparent,
             Cursor = WpfCursors.Hand,
             Tag = "nodrag:" + todo.Id,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(-4, -2, 0, 0),
+            Margin = new Thickness(-2, 0, 0, 0),
             Child = new Border
             {
-                Width = 18,
-                Height = 18,
+                Width = 16,
+                Height = 16,
                 CornerRadius = new CornerRadius(4),
                 BorderThickness = new Thickness(1.5),
                 BorderBrush = todo.Done ? accent : muted,
@@ -193,7 +193,7 @@ public partial class MainWindow
                     {
                         Text = "✓",
                         Foreground = (MediaBrush)FindResource("OnAccent"),
-                        FontSize = 11,
+                        FontSize = 10,
                         FontWeight = FontWeights.SemiBold,
                         HorizontalAlignment = WpfHorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
@@ -217,14 +217,14 @@ public partial class MainWindow
 
         var titleHost = new Grid
         {
-            Margin = new Thickness(10, 0, 8, 0),
+            Margin = new Thickness(6, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
         var title = new TextBlock
         {
             Text = todo.Title,
             TextWrapping = TextWrapping.Wrap,
-            FontSize = 13.5,
+            FontSize = 13,
             VerticalAlignment = VerticalAlignment.Center,
             Foreground = todo.Done ? muted : fg,
             TextDecorations = todo.Done ? TextDecorations.Strikethrough : null,
@@ -253,7 +253,7 @@ public partial class MainWindow
             FontSize = 11.5,
             Foreground = accent,
             Cursor = WpfCursors.Hand,
-            Padding = new Thickness(6, 0, 4, 0),
+            Padding = new Thickness(4, 0, 3, 0),
             VerticalAlignment = VerticalAlignment.Center,
             ToolTip = "编辑标题与备注",
             Tag = "nodrag",
@@ -307,10 +307,11 @@ public partial class MainWindow
             var sub = new TextBlock
             {
                 Text = string.Join(" · ", subParts),
-                FontSize = 11,
+                FontSize = 10.5,
                 Foreground = muted,
-                Margin = new Thickness(10, 4, 8, 0),
-                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(6, 1, 6, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                ToolTip = string.Join(" · ", subParts),
             };
             Grid.SetColumn(sub, 1);
             Grid.SetRow(sub, 1);
