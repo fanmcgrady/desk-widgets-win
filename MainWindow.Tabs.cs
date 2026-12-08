@@ -140,10 +140,10 @@ public partial class MainWindow
     private string _fileSearchedText = "";
     private List<EverythingHit> _fileHits = new();
     private readonly List<DockPanel> _fileRows = new();
-    private static readonly SolidColorBrush FileSelectedBrush = FreezeBrush(System.Windows.Media.Color.FromArgb(0x33, 0x00, 0xFF, 0x66));
-    private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66));
-    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xE6, 0xE6, 0xE6));
-    private static readonly SolidColorBrush FilePathBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xC8, 0xC8, 0xC8));
+    private static readonly SolidColorBrush FileSelectedBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xE1, 0xEF, 0xFB));
+    private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x66, 0xB3));
+    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x62, 0x69, 0x75));
+    private static readonly SolidColorBrush FilePathBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x62, 0x69, 0x75));
     private static readonly System.Windows.Media.FontFamily FileGlyphFont =
         new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
@@ -437,7 +437,7 @@ public partial class MainWindow
                 _wereadWeb = new Microsoft.Web.WebView2.Wpf.WebView2
                 {
                     Visibility = Visibility.Collapsed,
-                    DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x12, 0x12, 0x12)
+                    DefaultBackgroundColor = System.Drawing.Color.White
                 };
                 WereadWebHost.Children.Add(_wereadWeb);
             }

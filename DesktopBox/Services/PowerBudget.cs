@@ -30,6 +30,4 @@ public static class PowerBudget
     /// <summary>底栏状态采样间隔。</summary>
     public static readonly TimeSpan StatsInterval = TimeSpan.FromSeconds(10);
 
-    /// <summary>Wi‑Fi 每 N 次 Tick 采一次。Paseo 自带节流，不在这里再分拍。</summary>
-    public const int WifiEveryNTicks = 2;
 }

@@ -6,19 +6,19 @@
   <Application.Resources>
     <ResourceDictionary>
       <ResourceDictionary.MergedDictionaries>
-        <materialDesign:BundledTheme BaseTheme="Dark" PrimaryColor="Green" SecondaryColor="Lime"/>
+        <materialDesign:BundledTheme BaseTheme="Light" PrimaryColor="Blue" SecondaryColor="LightBlue"/>
         <ResourceDictionary Source="pack://application:,,,/MaterialDesignThemes.Wpf;component/Themes/MaterialDesign3.Defaults.xaml"/>
       </ResourceDictionary.MergedDictionaries>
 
-      <!-- 对齐 StartupWatch：半透明黑底 + #00FF66；窗口本身 Transparent，半透明画在壳层 -->
-      <SolidColorBrush x:Key="Bg" Color="#C0000000"/>
-      <SolidColorBrush x:Key="Panel" Color="#99000000"/>
-      <SolidColorBrush x:Key="Fg" Color="#FF00FF66"/>
-      <SolidColorBrush x:Key="Muted" Color="#FF8A8A8A"/>
-      <SolidColorBrush x:Key="Accent" Color="#FF00FF66"/>
-      <SolidColorBrush x:Key="AccentSoft" Color="#3300FF66"/>
-      <SolidColorBrush x:Key="Line" Color="#4400FF66"/>
-      <SolidColorBrush x:Key="Hover" Color="#3300FF66"/>
+      <SolidColorBrush x:Key="Bg" Color="#FFF4F6F9"/>
+      <SolidColorBrush x:Key="Panel" Color="#FFFFFFFF"/>
+      <SolidColorBrush x:Key="Fg" Color="#FF27303D"/>
+      <SolidColorBrush x:Key="Muted" Color="#FF626975"/>
+      <SolidColorBrush x:Key="Accent" Color="#FF0066B3"/>
+      <SolidColorBrush x:Key="OnAccent" Color="#FFFFFFFF"/>
+      <SolidColorBrush x:Key="AccentSoft" Color="#FFE1EFFB"/>
+      <SolidColorBrush x:Key="Line" Color="#FFCCD3DE"/>
+      <SolidColorBrush x:Key="Hover" Color="#FFE8EEF6"/>
     </ResourceDictionary>
   </Application.Resources>
 </Application>

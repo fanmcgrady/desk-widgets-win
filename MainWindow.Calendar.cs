@@ -110,7 +110,7 @@ public partial class MainWindow
             }
             else if (isSel)
             {
-                numFg = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A));
+                numFg = (MediaBrush)FindResource("OnAccent");
                 chipBg = accent;
             }
             else if (isToday)

@@ -86,10 +86,9 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
             Width = 48,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 6, 0),
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Foreground = new System.Windows.Media.SolidColorBrush(
-                System.Windows.Media.Color.FromRgb(0x00, 0xFF, 0x66))
+            TextTrimming = TextTrimming.CharacterEllipsis
         };
+        title.SetResourceReference(TextBlock.ForegroundProperty, "Fg");
 
         var pathBox = new WpfTextBox
         {
@@ -99,19 +98,18 @@ public partial class FenceSettingsPanel : System.Windows.Controls.UserControl
             Padding = new Thickness(6, 1, 6, 1),
             VerticalContentAlignment = VerticalAlignment.Center,
             BorderThickness = new Thickness(0),
-            Background = System.Windows.Media.Brushes.Transparent,
-            Foreground = System.Windows.Media.Brushes.White,
-            CaretBrush = System.Windows.Media.Brushes.White
+            Background = System.Windows.Media.Brushes.Transparent
         };
+        pathBox.SetResourceReference(WpfTextBox.ForegroundProperty, "Fg");
+        pathBox.SetResourceReference(WpfTextBox.CaretBrushProperty, "Fg");
 
         var pathBorder = new Border
         {
-            Background = new System.Windows.Media.SolidColorBrush(
-                System.Windows.Media.Color.FromArgb(0x33, 0x00, 0xFF, 0x66)),
             CornerRadius = new CornerRadius(5),
             Child = pathBox,
             Margin = new Thickness(0, 0, 2, 0)
         };
+        pathBorder.SetResourceReference(Border.BackgroundProperty, "AccentSoft");
 
         var browse = new System.Windows.Controls.Button
         {

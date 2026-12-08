@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
@@ -7,22 +8,26 @@ using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using DesktopBox.Services;
 using WinForms = System.Windows.Forms;
+using Rectangle = System.Drawing.Rectangle;
 
 namespace DesktopBox;
 
 /// <summary>
-/// 底边系统 AppBar：状态 + 剪切板。占工作区底边，其它窗口不会画到条下面；
-/// 不挤顶边，关窗按钮仍在屏幕右上角。
+/// 统计与剪切板提示。优先停靠到任务栏空白处，空间不足时使用底边 AppBar。
 /// </summary>
 public partial class StatsAppBarWindow : Window
 {
     public const double BarHeightDip = 28;
 
-    private static readonly SolidColorBrush WifiBarGreen = CreateFrozenBrush(0x10, 0x7C, 0x10);
-    private static readonly SolidColorBrush WifiBarOrange = CreateFrozenBrush(0xF7, 0x63, 0x0C);
-    private static readonly SolidColorBrush WifiBarRed = CreateFrozenBrush(0xE8, 0x11, 0x23);
-    private static readonly SolidColorBrush WifiBarGray = CreateFrozenBrush(0xA0, 0xA0, 0xA0);
-    private static readonly SolidColorBrush WifiTextMuted = CreateFrozenBrush(0x99, 0x99, 0x99);
+    private static readonly SolidColorBrush PaseoIdleDot = CreateFrozenBrush(0x62, 0x69, 0x75);
+    private static readonly SolidColorBrush DetailTitleText = CreateFrozenBrush(0x27, 0x30, 0x3D);
+    private static readonly SolidColorBrush DetailLabelText = CreateFrozenBrush(0x62, 0x69, 0x75);
+    private static readonly SolidColorBrush DetailSurface = System.Windows.Media.Brushes.White;
+    private static readonly SolidColorBrush DetailOutline = CreateFrozenBrush(0xCC, 0xD3, 0xDE);
+    private static readonly SolidColorBrush DetailTrack = CreateFrozenBrush(0xE8, 0xED, 0xF3);
+    private static readonly SolidColorBrush DetailQuotaBlue = CreateFrozenBrush(0x00, 0x66, 0xB3);
+    private static readonly SolidColorBrush DetailQuotaOrange = CreateFrozenBrush(0x98, 0x48, 0x00);
+    private static readonly SolidColorBrush DetailQuotaRed = CreateFrozenBrush(0xB5, 0x24, 0x33);
     private static readonly SolidColorBrush CursorBarOrange = CreateFrozenBrush(0xF7, 0x63, 0x0C);
     private static readonly SolidColorBrush CursorBarRed = CreateFrozenBrush(0xE8, 0x11, 0x23);
     private static readonly SolidColorBrush CursorBarBlue = CreateFrozenBrush(0x00, 0x78, 0xD4);
@@ -36,14 +41,24 @@ public partial class StatsAppBarWindow : Window
     private readonly ClipboardWatcher _clipboard = new();
     private Storyboard? _noticeStory;
     private HwndSource? _source;
+    private HwndSource? _embeddedSource;
+    private IntPtr _embeddedParent;
     private IntPtr _hwnd;
     private uint _callbackMsg;
     private bool _registered;
     private bool _closing;
-    private DispatcherTimer? _detailHideTimer;
-    private string? _detailKind;
+    private readonly DispatcherTimer _taskbarTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _windowOrderTimer = new(DispatcherPriority.Background)
+    {
+        Interval = TimeSpan.FromMilliseconds(100)
+    };
+    private bool _checkingTaskbar;
+    private Rectangle? _taskbarSlot;
+    private Rectangle? _bottomPosition;
     private CursorUsageInfo _lastUsage = CursorUsageInfo.Unknown;
+    private CodexUsageInfo _lastCodex = CodexUsageInfo.Unknown;
     private PaseoStatusInfo _lastPaseo = PaseoStatusInfo.Unknown;
+    private TimeSpan _uptime;
 
     public StatsAppBarWindow()
     {
@@ -51,23 +66,18 @@ public partial class StatsAppBarWindow : Window
         Height = BarHeightDip;
         SourceInitialized += OnSourceInitialized;
         Closed += OnClosed;
+        _taskbarTimer.Tick += (_, _) => CheckTaskbarPosition();
+        _windowOrderTimer.Tick += (_, _) => RestoreWindowOrder();
         _stats.Sampled += OnStatsSampled;
         _clipboard.Changed += OnClipboardChanged;
-        CursorChip.MouseEnter += (_, _) => ShowDetail("cursor");
-        CursorChip.MouseLeave += (_, _) => ScheduleHideDetail();
-        CursorChip.MouseLeftButtonUp += (_, _) => ShowDetail("cursor");
-        PaseoChip.MouseEnter += (_, _) => ShowDetail("paseo");
-        PaseoChip.MouseLeave += (_, _) => ScheduleHideDetail();
-        PaseoChip.MouseLeftButtonUp += (_, _) => ShowDetail("paseo");
-        DetailCard.MouseEnter += (_, _) => _detailHideTimer?.Stop();
-        DetailCard.MouseLeave += (_, _) => ScheduleHideDetail();
     }
 
     public void Start()
     {
         if (!IsVisible)
             Show();
-        RegisterOrReposition();
+        RefreshPosition();
+        _windowOrderTimer.Start();
         _stats.Start();
         AttachClipboard();
     }
@@ -77,8 +87,14 @@ public partial class StatsAppBarWindow : Window
         _stats.Stop();
         _clipboard.Detach();
         CloseDetail();
+        _taskbarTimer.Stop();
+        _windowOrderTimer.Stop();
+        DetachEmbeddedContent();
+        _taskbarSlot = null;
+        _bottomPosition = null;
         UnregisterAppBar();
         Hide();
+        Opacity = 0;
     }
 
     public void Resume() => Start();
@@ -87,6 +103,8 @@ public partial class StatsAppBarWindow : Window
     public void SuspendForSleep()
     {
         if (_closing) return;
+        _taskbarTimer.Stop();
+        _windowOrderTimer.Stop();
         _stats.SuspendForSleep();
         _clipboard.Detach();
         CloseDetail();
@@ -98,7 +116,8 @@ public partial class StatsAppBarWindow : Window
         if (_closing) return;
         if (!IsVisible)
             Show();
-        RegisterOrReposition();
+        RefreshPosition();
+        _windowOrderTimer.Start();
         AttachClipboard();
         _stats.ResumeAfterSleep();
     }
@@ -107,7 +126,165 @@ public partial class StatsAppBarWindow : Window
     {
         if (_closing || !IsVisible)
             return;
+        if (PreferTaskbarItem.IsChecked)
+        {
+            if (_taskbarSlot is null)
+                RegisterOrReposition();
+            _taskbarTimer.Start();
+            CheckTaskbarPosition();
+        }
+        else
+        {
+            _taskbarTimer.Stop();
+            UseBottomBar();
+        }
+    }
+
+    private void OnPlacementChanged(object sender, RoutedEventArgs e) => RefreshPosition();
+
+    private void RestoreWindowOrder()
+    {
+        if (_closing || !IsVisible || _hwnd == IntPtr.Zero || _embeddedSource is { IsDisposed: false } ||
+            (_taskbarSlot ?? _bottomPosition) is not { } position)
+            return;
+
+        var style = NativeMethods.GetWindowLong(_hwnd, NativeMethods.GwlExstyle);
+        if ((style & NativeMethods.WsExTopmost) == 0 || TaskbarSlot.IsCoveredByShell(_hwnd, position))
+        {
+            NativeMethods.SetWindowPos(_hwnd, NativeMethods.HwndTopmost, 0, 0, 0, 0,
+                NativeMethods.SwpNoactivate | NativeMethods.SwpNomove | NativeMethods.SwpNosize);
+        }
+    }
+
+    private async void CheckTaskbarPosition()
+    {
+        if (_checkingTaskbar || !_taskbarTimer.IsEnabled || _closing || !IsVisible)
+            return;
+
+        var screen = WinForms.Screen.PrimaryScreen;
+        if (screen is null)
+            return;
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var bounds = screen.Bounds;
+        var minWidth = (int)Math.Ceiling(232 * dpi.DpiScaleX);
+        var maxWidth = (int)Math.Ceiling(330 * dpi.DpiScaleX);
+        var height = (int)Math.Round(BarHeightDip * dpi.DpiScaleY);
+        var padding = (int)Math.Ceiling(5 * dpi.DpiScaleX);
+        var previousSlot = _taskbarSlot;
+
+        _checkingTaskbar = true;
+        try
+        {
+            var (layoutKnown, slot) = await Task.Run(
+                () => TaskbarSlot.Find(bounds, previousSlot, minWidth, maxWidth, height, padding));
+            if (_closing || !IsVisible || !_taskbarTimer.IsEnabled)
+                return;
+
+            // Keep the last usable position while Explorer rebuilds its accessibility tree.
+            if (!layoutKnown && _taskbarSlot is { } current && bounds.Contains(current) &&
+                _embeddedSource is not { IsDisposed: true })
+                return;
+
+            if (slot is not { } target)
+            {
+                UseBottomBar();
+                return;
+            }
+
+            if (TryEmbed(target))
+            {
+                _taskbarSlot = target;
+                return;
+            }
+
+            UseBottomBar();
+        }
+        finally
+        {
+            _checkingTaskbar = false;
+        }
+    }
+
+    private bool TryEmbed(Rectangle slot)
+    {
+        var parent = TaskbarSlot.GetHost(slot, out var position);
+        if (parent == IntPtr.Zero)
+            return false;
+
+        if (_embeddedSource is { IsDisposed: false } current && _embeddedParent == parent)
+        {
+            return _taskbarSlot == slot ||
+                NativeMethods.SetWindowPos(current.Handle, IntPtr.Zero, position.X, position.Y,
+                    slot.Width, slot.Height, NativeMethods.SwpNoactivate | NativeMethods.SwpNozorder);
+        }
+
+        DetachEmbeddedContent();
+        CloseDetail();
+        var parameters = new HwndSourceParameters("DeskWidgets.Taskbar", slot.Width, slot.Height)
+        {
+            PositionX = slot.Left,
+            PositionY = slot.Top,
+            WindowStyle = unchecked((int)0x84000000), // WS_POPUP | WS_CLIPSIBLINGS
+            ExtendedWindowStyle = NativeMethods.WsExNoactivate | NativeMethods.WsExToolwindow,
+            UsesPerPixelOpacity = true
+        };
+
+        try
+        {
+            _embeddedSource = new HwndSource(parameters);
+            _embeddedParent = parent;
+            Content = null;
+            SetCompactLayout(true);
+            _embeddedSource.RootVisual = StatsContent;
+            StatsContent.UpdateLayout();
+            if (!TaskbarSlot.AttachWindow(_embeddedSource.Handle, parent) ||
+                !NativeMethods.SetWindowPos(_embeddedSource.Handle, IntPtr.Zero, position.X, position.Y,
+                slot.Width, slot.Height, NativeMethods.SwpNoactivate | NativeMethods.SwpShowwindow))
+                return false;
+
+            UnregisterAppBar();
+            _bottomPosition = null;
+            Opacity = 0;
+            return true;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private void DetachEmbeddedContent()
+    {
+        if (_embeddedSource is not { } source)
+            return;
+
+        _embeddedSource = null;
+        _embeddedParent = IntPtr.Zero;
+        CloseDetail();
+        if (!source.IsDisposed)
+        {
+            source.RootVisual = null;
+            source.Dispose();
+        }
+        if (Content is null)
+            Content = StatsContent;
+    }
+
+    private void UseBottomBar()
+    {
+        if (_taskbarSlot is not null)
+            CloseDetail();
+        _taskbarSlot = null;
+        DetachEmbeddedContent();
+        SetCompactLayout(false);
         RegisterOrReposition();
+    }
+
+    private void SetCompactLayout(bool compact)
+    {
+        StatsBorder.CornerRadius = new CornerRadius(compact ? 9 : 0);
+        StatsBorder.BorderThickness = compact ? new Thickness(1) : new Thickness(0, 1, 0, 0);
     }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
@@ -121,6 +298,9 @@ public partial class StatsAppBarWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _closing = true;
+        _taskbarTimer.Stop();
+        _windowOrderTimer.Stop();
+        DetachEmbeddedContent();
         CloseDetail();
         _stats.Sampled -= OnStatsSampled;
         _clipboard.Changed -= OnClipboardChanged;
@@ -161,9 +341,10 @@ public partial class StatsAppBarWindow : Window
             return;
 
         var dpi = VisualTreeHelper.GetDpi(this);
-        var barPx = (int)Math.Round(BarHeightDip * dpi.PixelsPerDip);
-        if (barPx < 24)
-            barPx = 24;
+        var barPx = Math.Max(24, (int)Math.Round(BarHeightDip * dpi.DpiScaleY));
+        var workArea = screen.WorkingArea;
+        var target = new Rectangle(workArea.Left, Math.Max(workArea.Top, workArea.Bottom - barPx),
+            workArea.Width, Math.Min(barPx, workArea.Height));
 
         if (!_registered)
         {
@@ -172,12 +353,7 @@ public partial class StatsAppBarWindow : Window
 
             var dataNew = NewData();
             dataNew.UCallbackMessage = _callbackMsg;
-            AppBarNative.SHAppBarMessage(AppBarNative.AbmNew, ref dataNew);
-            _registered = true;
-
-            var state = NewData();
-            state.LParam = new IntPtr(AppBarNative.AbsAlwaysOnTop);
-            AppBarNative.SHAppBarMessage(AppBarNative.AbmSetState, ref state);
+            _registered = AppBarNative.SHAppBarMessage(AppBarNative.AbmNew, ref dataNew) != 0;
         }
 
         var bounds = screen.Bounds;
@@ -192,28 +368,35 @@ public partial class StatsAppBarWindow : Window
             Bottom = bounds.Bottom
         };
 
-        AppBarNative.SHAppBarMessage(AppBarNative.AbmQueryPos, ref data);
-        // 保持预定高度，贴在查询结果的底边之上
-        data.Rc.Top = data.Rc.Bottom - barPx;
-        AppBarNative.SHAppBarMessage(AppBarNative.AbmSetPos, ref data);
+        if (_registered)
+        {
+            var queried = AppBarNative.SHAppBarMessage(AppBarNative.AbmQueryPos, ref data) != 0;
+            data.Rc.Top = data.Rc.Bottom - barPx;
+            if (queried && data.Rc.Right > data.Rc.Left && data.Rc.Top >= bounds.Top &&
+                AppBarNative.SHAppBarMessage(AppBarNative.AbmSetPos, ref data) != 0 &&
+                data.Rc.Right > data.Rc.Left && data.Rc.Bottom > data.Rc.Top &&
+                bounds.Contains(Rectangle.FromLTRB(data.Rc.Left, data.Rc.Top, data.Rc.Right, data.Rc.Bottom)))
+            {
+                target = Rectangle.FromLTRB(data.Rc.Left, data.Rc.Top, data.Rc.Right, data.Rc.Bottom);
+            }
+            else
+            {
+                UnregisterAppBar();
+            }
+        }
 
-        Left = data.Rc.Left / dpi.DpiScaleX;
-        Top = data.Rc.Top / dpi.DpiScaleY;
-        Width = (data.Rc.Right - data.Rc.Left) / dpi.DpiScaleX;
-        Height = (data.Rc.Bottom - data.Rc.Top) / dpi.DpiScaleY;
+        if (target.Width <= 0 || target.Height <= 0 || _bottomPosition == target)
+            return;
 
-        NativeMethods.SetWindowPos(
-            _hwnd,
-            NativeMethods.HwndTopmost,
-            data.Rc.Left,
-            data.Rc.Top,
-            data.Rc.Right - data.Rc.Left,
-            data.Rc.Bottom - data.Rc.Top,
-            NativeMethods.SwpNoactivate | NativeMethods.SwpShowwindow);
-
-        var act = NewData();
-        AppBarNative.SHAppBarMessage(AppBarNative.AbmActivate, ref act);
-        AppBarNative.SHAppBarMessage(AppBarNative.AbmWindowPosChanged, ref act);
+        Width = target.Width / dpi.DpiScaleX;
+        Height = target.Height / dpi.DpiScaleY;
+        if (NativeMethods.SetWindowPos(_hwnd, NativeMethods.HwndTopmost,
+            target.Left, target.Top, target.Width, target.Height,
+            NativeMethods.SwpNoactivate | NativeMethods.SwpShowwindow))
+        {
+            _bottomPosition = target;
+            Opacity = 1;
+        }
     }
 
     private void UnregisterAppBar()
@@ -242,7 +425,7 @@ public partial class StatsAppBarWindow : Window
             return IntPtr.Zero;
         }
 
-        if (_callbackMsg != 0 && unchecked((uint)msg) == _callbackMsg)
+        if (_registered && _callbackMsg != 0 && unchecked((uint)msg) == _callbackMsg)
         {
             switch (wParam.ToInt32())
             {
@@ -273,6 +456,7 @@ public partial class StatsAppBarWindow : Window
         NoticeBadge.Background = NoticeBadgeGreen;
         NoticeBadgeText.Text = "已复制";
         NoticeText.Text = preview;
+        SetNoticePreviewLayout(preview.Length > 0);
         NoticeText.ToolTip = string.IsNullOrEmpty(preview) ? "已复制" : preview;
         NoticeText.Foreground = NoticeFlashFg;
         PlayCopyTip();
@@ -311,6 +495,7 @@ public partial class StatsAppBarWindow : Window
 
     private void ClearNotice()
     {
+        SetNoticePreviewLayout(false);
         NoticeBadge.Visibility = Visibility.Collapsed;
         NoticeText.Text = "";
         NoticeText.ToolTip = null;
@@ -318,219 +503,264 @@ public partial class StatsAppBarWindow : Window
         NoticePanel.Background = System.Windows.Media.Brushes.Transparent;
     }
 
+    private void SetNoticePreviewLayout(bool showPreview)
+    {
+        var labels = showPreview ? Visibility.Collapsed : Visibility.Visible;
+        CodexLabel.Visibility = labels;
+        CursorLabel.Visibility = labels;
+        PaseoLabel.Visibility = labels;
+    }
+
     private void OnStatsSampled(object? sender, SystemStatsSample sample)
     {
-        ApplyAgentStatusUi(sample.Cursor, sample.Paseo);
-        StatsUptime.Text = SystemStatsService.FormatUptime(sample.Uptime);
-        ApplyWifiUi(sample.Wifi);
+        var detailsChanged = _lastCodex != sample.Codex || _lastUsage != sample.Cursor ||
+            _lastPaseo != sample.Paseo || (int)_uptime.TotalMinutes != (int)sample.Uptime.TotalMinutes;
+        _lastCodex = sample.Codex;
+        _lastUsage = sample.Cursor;
+        _lastPaseo = sample.Paseo;
+        _uptime = sample.Uptime;
+
+        double codexPrimary = sample.Codex.State == CodexUsageState.Ok ? sample.Codex.PercentUsed : -1;
+        double codexWeek = sample.Codex.State == CodexUsageState.Ok ? sample.Codex.WeekPercent : -1;
+        double cursor = sample.Cursor.State == CursorUsageState.Ok ? sample.Cursor.PercentUsed : -1;
+
+        SetQuotaRing(CodexPrimaryRing, codexPrimary, 8);
+        SetQuotaRing(CodexWeekRing, codexWeek, 5.3);
+        SetQuotaRing(CursorQuotaRing, cursor, 8);
+        SetQuotaText(StatsCodexPct, codexPrimary >= 0 ? codexPrimary : codexWeek,
+            sample.Codex.State == CodexUsageState.Unknown);
+        SetQuotaText(StatsCursorPct, cursor, sample.Cursor.State == CursorUsageState.Unknown);
+        PaseoDot.Fill = sample.Paseo.State == PaseoRunState.Running ? PaseoRunningGreen : PaseoIdleDot;
+
+        if (detailsChanged && DetailPopup.IsOpen)
+            FillDetails();
     }
 
-    private void ApplyAgentStatusUi(CursorUsageInfo usage, PaseoStatusInfo paseo)
+    private static SolidColorBrush QuotaColor(double percent) =>
+        percent >= 90 ? CursorBarRed : percent >= 70 ? CursorBarOrange : CursorBarBlue;
+
+    private static void SetQuotaText(TextBlock text, double percent, bool loading)
     {
-        _lastUsage = usage;
-        _lastPaseo = paseo;
-        var track = Math.Max(1, StatsCursorTrack.Width);
-        if (usage.State == CursorUsageState.Ok && usage.PercentUsed >= 0)
-        {
-            var used = Math.Clamp(usage.PercentUsed, 0, 100);
-            var color = used >= 90 ? CursorBarRed
-                : used >= 70 ? CursorBarOrange
-                : CursorBarBlue;
-            StatsCursorPct.Text = $"{used:0}%";
-            StatsCursorPct.Foreground = color;
-            StatsCursorHint.Text = string.IsNullOrWhiteSpace(usage.ResetHint)
-                ? "已用"
-                : usage.ResetHint!;
-            StatsCursorBar.Background = color;
-            StatsCursorBar.Width = track * (used / 100.0);
-        }
-        else
-        {
-            StatsCursorBar.Width = 0;
-            StatsCursorBar.Background = CursorBarBlue;
-            StatsCursorPct.Foreground = ValueText;
-            if (usage.State == CursorUsageState.Unavailable)
-            {
-                StatsCursorPct.Text = "—";
-                StatsCursorHint.Text = "未登录";
-            }
-            else
-            {
-                StatsCursorPct.Text = "…%";
-                StatsCursorHint.Text = "读取中";
-            }
-        }
-
-        switch (paseo.State)
-        {
-            case PaseoRunState.Running:
-                StatsPaseoState.Text = "运行";
-                StatsPaseoState.Foreground = PaseoRunningGreen;
-                break;
-            case PaseoRunState.Stopped:
-                StatsPaseoState.Text = "未启动";
-                StatsPaseoState.Foreground = ValueText;
-                break;
-            default:
-                StatsPaseoState.Text = "…";
-                StatsPaseoState.Foreground = ValueText;
-                break;
-        }
-
-        if (DetailPopup.IsOpen && _detailKind is not null)
-            FillDetail(_detailKind);
+        text.Text = percent >= 0 ? CodexUsageService.FormatPercent(Math.Clamp(percent, 0, 100)) : loading ? "…" : "—";
+        text.Foreground = percent >= 0 ? QuotaColor(percent) : ValueText;
     }
 
-    private void ShowDetail(string kind)
+    private static void SetQuotaRing(System.Windows.Shapes.Path path, double percent, double radius)
     {
-        _detailHideTimer?.Stop();
-        _detailKind = kind;
-        DetailPopup.PlacementTarget = kind == "paseo" ? PaseoChip : CursorChip;
-        FillDetail(kind);
+        path.Stroke = QuotaColor(percent);
+        if (percent <= 0)
+        {
+            path.Data = null;
+            return;
+        }
+
+        var center = new System.Windows.Point(10, 10);
+        if (percent >= 100)
+        {
+            path.Data = new EllipseGeometry(center, radius, radius);
+            return;
+        }
+
+        var angle = Math.Tau * percent / 100;
+        var end = new System.Windows.Point(center.X + radius * Math.Sin(angle), center.Y - radius * Math.Cos(angle));
+        var figure = new PathFigure { StartPoint = new System.Windows.Point(center.X, center.Y - radius) };
+        figure.Segments.Add(new ArcSegment(end, new System.Windows.Size(radius, radius), 0, percent > 50,
+            SweepDirection.Clockwise, true));
+        path.Data = new PathGeometry(new[] { figure });
+    }
+
+    private void OnStatsClicked(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (DetailPopup.IsOpen)
+        {
+            CloseDetail();
+            return;
+        }
+
+        DetailPopup.PlacementTarget = StatsBorder;
+        FillDetails();
         DetailPopup.IsOpen = true;
     }
 
-    private void ScheduleHideDetail()
-    {
-        if (!DetailPopup.IsOpen)
-            return;
-        _detailHideTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
-        _detailHideTimer.Stop();
-        _detailHideTimer.Tick -= OnDetailHideTick;
-        _detailHideTimer.Tick += OnDetailHideTick;
-        _detailHideTimer.Start();
-    }
+    private void CloseDetail() => DetailPopup.IsOpen = false;
 
-    private void OnDetailHideTick(object? sender, EventArgs e)
-    {
-        _detailHideTimer?.Stop();
-        CloseDetail();
-    }
-
-    private void CloseDetail()
-    {
-        _detailHideTimer?.Stop();
-        _detailKind = null;
-        if (DetailPopup.IsOpen)
-            DetailPopup.IsOpen = false;
-    }
-
-    private void FillDetail(string kind)
+    private void FillDetails()
     {
         DetailRows.Children.Clear();
-        if (kind == "paseo")
-        {
-            var stateBrush = _lastPaseo.State == PaseoRunState.Running ? PaseoRunningGreen : ValueText;
-            DetailRows.Children.Add(DetailLine("状态", StatsPaseoState.Text, stateBrush));
-            DetailRows.Children.Add(DetailLine(
-                "探测",
-                string.IsNullOrWhiteSpace(_lastPaseo.Detail) ? "尚无探测结果" : _lastPaseo.Detail!));
-            return;
-        }
 
-        if (_lastUsage.State == CursorUsageState.Ok && _lastUsage.PercentUsed >= 0)
-        {
-            DetailRows.Children.Add(DetailLine("已用", StatsCursorPct.Text, StatsCursorPct.Foreground));
-            DetailRows.Children.Add(DetailLine("重置", FormatResetDetail(_lastUsage)));
-            if (!string.IsNullOrWhiteSpace(_lastUsage.Message))
-                DetailRows.Children.Add(DetailLine("说明", _lastUsage.Message));
-            return;
-        }
+        var columns = new Grid();
+        columns.ColumnDefinitions.Add(new ColumnDefinition());
+        columns.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
+        columns.ColumnDefinitions.Add(new ColumnDefinition());
+        DetailRows.Children.Add(columns);
 
-        if (_lastUsage.State == CursorUsageState.Unavailable)
+        var codex = AddDetailCard(columns, 0, "Codex", _lastCodex.PlanName);
+        if (_lastCodex.State == CodexUsageState.Ok)
         {
-            DetailRows.Children.Add(DetailLine("状态", "未登录"));
-            DetailRows.Children.Add(DetailLine("说明", "未读到 Cursor token（WSL auth.json 或 IDE 登录态）"));
-            return;
-        }
-
-        DetailRows.Children.Add(DetailLine("状态", "读取中"));
-    }
-
-    private static string FormatResetDetail(CursorUsageInfo usage)
-    {
-        if (!string.IsNullOrWhiteSpace(usage.ResetAt))
-            return usage.ResetAt!;
-        if (string.IsNullOrWhiteSpace(usage.ResetHint))
-            return "未读到";
-        var hint = usage.ResetHint!;
-        return hint.StartsWith("重置 ", StringComparison.Ordinal) ? hint[3..] : hint;
-    }
-
-    private static DockPanel DetailLine(string label, string value, System.Windows.Media.Brush? valueBrush = null)
-    {
-        var line = new DockPanel { Margin = new Thickness(0, 1, 0, 1) };
-        var lab = new TextBlock
-        {
-            Text = label,
-            FontSize = 9,
-            Foreground = WifiTextMuted,
-            Width = 32,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 8, 0),
-        };
-        var val = new TextBlock
-        {
-            Text = value,
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = valueBrush ?? ValueText,
-            TextWrapping = TextWrapping.Wrap,
-            MaxWidth = 280,
-        };
-        DockPanel.SetDock(lab, Dock.Left);
-        line.Children.Add(lab);
-        line.Children.Add(val);
-        return line;
-    }
-
-    private void ApplyWifiUi(WifiInfo wifi)
-    {
-        var track = Math.Max(1, StatsWifiTrack.Width);
-        if (!wifi.HasAdapterOrLink)
-        {
-            StatsWifi.Text = "无网卡";
-            StatsWifi.Foreground = WifiTextMuted;
-            StatsWifiSsid.Text = "";
-            StatsWifiBar.Width = 0;
-            StatsWifiBar.Background = WifiBarGray;
-            return;
-        }
-
-        if (!wifi.Connected)
-        {
-            StatsWifi.Text = "未连接";
-            StatsWifi.Foreground = WifiTextMuted;
-            StatsWifiSsid.Text = "";
-            StatsWifiBar.Width = 0;
-            StatsWifiBar.Background = WifiBarGray;
-            return;
-        }
-
-        var q = wifi.SignalPercent >= 0 ? wifi.SignalPercent : 50;
-        string level;
-        SolidColorBrush color;
-        if (q >= 70)
-        {
-            level = "强";
-            color = WifiBarGreen;
-        }
-        else if (q >= 40)
-        {
-            level = "中";
-            color = WifiBarOrange;
+            if (_lastCodex.PercentUsed >= 0)
+                AddQuotaRow(codex, string.IsNullOrWhiteSpace(_lastCodex.Hint) ? "5 小时" : _lastCodex.Hint,
+                    _lastCodex.PercentUsed, _lastCodex.PrimaryReset);
+            if (_lastCodex.WeekPercent >= 0)
+                AddQuotaRow(codex, "每周", _lastCodex.WeekPercent, _lastCodex.WeekResetText);
+            if (_lastCodex.PercentUsed < 0 && _lastCodex.WeekPercent < 0)
+                codex.Children.Add(DetailText("暂未读到额度"));
         }
         else
         {
-            level = "弱";
-            color = WifiBarRed;
+            codex.Children.Add(DetailText(_lastCodex.State == CodexUsageState.Unknown ? "读取中" :
+                _lastCodex.Message ?? "未登录或额度不可用"));
         }
 
-        StatsWifi.Text = level;
-        StatsWifi.Foreground = color;
-        StatsWifiSsid.Text = string.IsNullOrWhiteSpace(wifi.Ssid) ? "" : wifi.Ssid;
-        StatsWifiBar.Background = color;
-        StatsWifiBar.Width = track * Math.Clamp(q / 100.0, 0.08, 1);
+        var cursor = AddDetailCard(columns, 2, "Cursor", _lastUsage.PlanName);
+        if (_lastUsage.State == CursorUsageState.Ok)
+        {
+            var reset = _lastUsage.ResetAt ?? _lastUsage.ResetHint;
+            if (_lastUsage.AutoPercent is { } auto)
+                AddQuotaRow(cursor, "Cursor 模型", auto, reset);
+            if (_lastUsage.ApiPercent is { } api)
+                AddQuotaRow(cursor, "其他模型", api, reset);
+            if (_lastUsage.AutoPercent is null && _lastUsage.ApiPercent is null && _lastUsage.PercentUsed >= 0)
+                AddQuotaRow(cursor, _lastUsage.QuotaLabel ?? "账期额度", _lastUsage.PercentUsed, reset);
+            if (_lastUsage.GrokPercent is { } grok)
+                AddQuotaRow(cursor, "Grok Bot", grok, _lastUsage.GrokResetAt);
+            if (_lastUsage.PercentUsed < 0 && _lastUsage.GrokPercent is null)
+                cursor.Children.Add(DetailText("暂未读到额度"));
+        }
+        else
+        {
+            cursor.Children.Add(DetailText(_lastUsage.State == CursorUsageState.Unavailable ? "未登录" : "读取中"));
+        }
+
+        var paseo = _lastPaseo.State switch
+        {
+            PaseoRunState.Running => "运行中",
+            PaseoRunState.Stopped => "未启动",
+            _ => "读取中"
+        };
+        var footer = DetailText($"Paseo {paseo}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
+        if (!string.IsNullOrWhiteSpace(_lastPaseo.Detail))
+            footer.ToolTip = _lastPaseo.Detail;
+        DetailRows.Children.Add(footer);
+    }
+
+    private static StackPanel AddDetailCard(Grid columns, int column, string title, string? subtitle = null)
+    {
+        var content = new StackPanel();
+        content.Children.Add(DetailHeader(title, subtitle));
+        var card = new Border
+        {
+            Child = content,
+            Background = DetailSurface,
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(10, 7, 10, 8),
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        Grid.SetColumn(card, column);
+        columns.Children.Add(card);
+        return content;
+    }
+
+    private static FrameworkElement DetailHeader(string title, string? subtitle)
+    {
+        var header = new System.Windows.Controls.WrapPanel { Margin = new Thickness(0, 0, 0, 3) };
+        header.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = DetailTitleText,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        if (!string.IsNullOrWhiteSpace(subtitle))
+        {
+            var planName = subtitle.Trim();
+            var label = DetailText(planName.ToLowerInvariant() switch
+            {
+                "prolite" => "Pro Lite",
+                "pro" => "Pro",
+                "plus" => "Plus",
+                "premium" => "Premium",
+                "free" => "Free",
+                "max" => "Max",
+                "team" => "Team",
+                "business" => "Business",
+                "ent26" or "enterprise" => "Enterprise",
+                _ => planName
+            });
+            label.Margin = new Thickness(0);
+            header.Children.Add(new Border
+            {
+                Child = label,
+                Margin = new Thickness(6, 0, 0, 0),
+                Padding = new Thickness(4, 1, 4, 1),
+                BorderBrush = DetailOutline,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(4),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        }
+        return header;
+    }
+
+    private static TextBlock DetailText(string text) => new()
+    {
+        Text = text,
+        FontSize = 10,
+        Foreground = DetailLabelText,
+        TextWrapping = TextWrapping.Wrap,
+        Margin = new Thickness(0, 2, 0, 0)
+    };
+
+    private static void AddQuotaRow(StackPanel card, string title, double percent, string? reset)
+    {
+        var used = Math.Clamp(percent, 0, 100);
+        var accent = used >= 90 ? DetailQuotaRed : used >= 70 ? DetailQuotaOrange : DetailQuotaBlue;
+        card.Children.Add(DetailText(title));
+        var labels = new DockPanel { Margin = new Thickness(0, 1, 0, 3) };
+        if (!string.IsNullOrWhiteSpace(reset))
+        {
+            var resetLabel = DetailText(FormatQuotaReset(reset));
+            resetLabel.ToolTip = reset;
+            resetLabel.VerticalAlignment = VerticalAlignment.Bottom;
+            DockPanel.SetDock(resetLabel, Dock.Right);
+            labels.Children.Add(resetLabel);
+        }
+        var usage = DetailText($"{CodexUsageService.FormatPercent(used)} 已用");
+        usage.FontSize = 15;
+        usage.FontWeight = FontWeights.SemiBold;
+        usage.Foreground = accent;
+        labels.Children.Add(usage);
+        card.Children.Add(labels);
+        card.Children.Add(new System.Windows.Controls.ProgressBar
+        {
+            Height = 4,
+            Maximum = 100,
+            Value = used,
+            Foreground = accent,
+            Background = DetailTrack,
+            BorderThickness = new Thickness(0)
+        });
+    }
+
+    private static string FormatQuotaReset(string reset)
+    {
+        var now = DateTime.Now;
+        if (!DateTime.TryParseExact(reset, new[] { "yyyy-MM-dd HH:mm", "MM-dd HH:mm" },
+                CultureInfo.InvariantCulture, DateTimeStyles.None, out var timestamp))
+            return reset;
+
+        if (reset.Length == 11 && timestamp < now.AddMonths(-6))
+            timestamp = timestamp.AddYears(1);
+
+        var remaining = timestamp - now;
+        if (remaining <= TimeSpan.Zero)
+            return "待刷新";
+        if (remaining.TotalDays >= 1)
+            return $"{remaining.Days} 天 {remaining.Hours} 时后";
+        if (remaining.TotalHours >= 1)
+            return $"{remaining.Hours} 时 {remaining.Minutes} 分后";
+        return $"{Math.Max(1, (int)Math.Ceiling(remaining.TotalMinutes))} 分后";
     }
 
     private static SolidColorBrush CreateFrozenBrush(byte r, byte g, byte b)

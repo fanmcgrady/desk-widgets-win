@@ -177,7 +177,7 @@ public partial class MainWindow
         }
         catch { /* ignore */ }
 
-        Collapse();
+        Collapse(keyboard: true);
         return true;
     }
 
@@ -204,6 +204,15 @@ public partial class MainWindow
     /// <summary>鼠标侧键回退：网安页下一篇；阅读邮件时返回列表。网页区域由鼠标钩子处理。</summary>
     private void Window_PreviewMouseDown(object sender, MouseButtonEventArgs e)
     {
+        if (!_expanded && !_coverHidden && e.ChangedButton == MouseButton.Left)
+        {
+            _dock.ClearAwait();
+            _edgeHoverSince = null;
+            _edgeLeaveSince = null;
+            Expand();
+            e.Handled = true;
+            return;
+        }
         if (e.ChangedButton != MouseButton.XButton1) return;
         if (_tab == TabMode.Cyber)
         {

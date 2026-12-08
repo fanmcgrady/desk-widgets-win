@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -158,7 +159,7 @@ public partial class MainWindow
     private void SetCyberHotHint(int? count = null)
     {
         var unread = count ?? _cyberNews.UnreadCount;
-        var total = _cyberNews.CachedUnread.Count;
+        var total = _cyberNews.CachedCount;
         var when = _cyberNews.LastFetchLocalText;
         if (total == 0)
         {
@@ -265,7 +266,7 @@ public partial class MainWindow
         catch
         {
             CyberNewsHint.Text = "拉取失败";
-            if (_cyberListMode == CyberListMode.Hot && CyberNewsList.Children.Count == 0)
+            if (_cyberListMode == CyberListMode.Hot && CyberNewsList.Items.Count == 0)
                 ShowCyberHotList(Array.Empty<CyberNewsItem>());
         }
         finally
@@ -274,79 +275,42 @@ public partial class MainWindow
         }
     }
 
+    private ObservableCollection<CyberNewsRow> _cyberRows = new();
+
+    private sealed record CyberNewsRow(CyberNewsItem Item, bool FromHot, bool Read)
+    {
+        public string Preview => FormatCyberListPreview(Item);
+
+        public string Meta
+        {
+            get
+            {
+                var published = Item.Published?.ToLocalTime().ToString("MM-dd HH:mm");
+                var source = string.IsNullOrEmpty(published) ? Item.Source : $"{Item.Source} · {published}";
+                return Read ? source + " · 已读" : source;
+            }
+        }
+    }
+
     private void RenderCyberNewsList(IReadOnlyList<CyberNewsItem> items, bool fromHot)
     {
-        CyberNewsList.Children.Clear();
-        var muted = (MediaBrush)FindResource("Muted");
-        var fg = (MediaBrush)FindResource("Fg");
-        if (items.Count == 0)
-        {
-            CyberNewsList.Children.Add(new TextBlock
-            {
-                Text = fromHot ? "暂无热点，稍后再试" : "还没有收藏，在详情里点「收藏」",
-                FontSize = 12,
-                Foreground = muted,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(8, 12, 8, 8),
-            });
+        CyberNewsEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        CyberNewsEmpty.Text = fromHot ? "暂无热点，稍后再试" : "还没有收藏，在详情里点「收藏」";
+        var rows = items.Select(item => new CyberNewsRow(item, fromHot, fromHot && _cyberNews.IsRead(item)));
+        if (_cyberRows.SequenceEqual(rows))
             return;
-        }
 
-        foreach (var item in items)
-        {
-            var capture = item;
-            var read = fromHot && _cyberNews.IsRead(capture);
-            var titleFg = read ? muted : fg;
-            var row = new Border
-            {
-                Padding = new Thickness(8, 8, 8, 8),
-                Cursor = WpfCursors.Hand,
-                Background = MediaBrushes.Transparent,
-                BorderBrush = (MediaBrush)FindResource("Line"),
-                BorderThickness = new Thickness(0, 0, 0, 1),
-                Opacity = read ? 0.72 : 1,
-            };
-            var stack = new StackPanel();
-            stack.Children.Add(new TextBlock
-            {
-                Text = capture.Title,
-                FontSize = 13,
-                FontWeight = read ? FontWeights.Normal : FontWeights.SemiBold,
-                Foreground = titleFg,
-                TextWrapping = TextWrapping.Wrap,
-            });
-            var preview = FormatCyberListPreview(capture);
-            if (!string.IsNullOrWhiteSpace(preview))
-            {
-                stack.Children.Add(new TextBlock
-                {
-                    Text = preview,
-                    FontSize = 11.5,
-                    Foreground = muted,
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxHeight = 36,
-                    TextTrimming = TextTrimming.WordEllipsis,
-                    Margin = new Thickness(0, 4, 0, 0),
-                });
-            }
-            var meta = capture.Published?.ToLocalTime().ToString("MM-dd HH:mm");
-            var metaText = string.IsNullOrEmpty(meta) ? capture.Source : $"{capture.Source} · {meta}";
-            if (read) metaText += " · 已读";
-            stack.Children.Add(new TextBlock
-            {
-                Text = metaText,
-                FontSize = 10.5,
-                Foreground = muted,
-                Margin = new Thickness(0, 4, 0, 0),
-            });
-            row.Child = stack;
-            row.MouseLeftButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                OpenCyberNewsDetail(capture, dismissFromHot: fromHot);
-            };
-            CyberNewsList.Children.Add(row);
-        }
+        _cyberRows = new ObservableCollection<CyberNewsRow>(rows);
+        CyberNewsList.ItemsSource = _cyberRows;
+    }
+
+    private void CyberNewsRow_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: CyberNewsRow row })
+            return;
+
+        e.Handled = true;
+        OpenCyberNewsDetail(row.Item, dismissFromHot: row.FromHot);
     }
 
     private static string FormatCyberListPreview(CyberNewsItem item)
@@ -363,7 +327,12 @@ public partial class MainWindow
         {
             _cyberNews.MarkRead(item.Id);
             UpdateCyberBadge();
-            RenderCyberNewsList(_cyberNews.CachedUnread, fromHot: true);
+            for (var i = 0; i < _cyberRows.Count; i++)
+            {
+                var row = _cyberRows[i];
+                if (row.FromHot && !row.Read && _cyberNews.IsRead(row.Item))
+                    _cyberRows[i] = row with { Read = true };
+            }
         }
 
         var wasEmpty = _cyberNewsOpen == null;
@@ -395,6 +364,9 @@ public partial class MainWindow
 
     private void HideCyberNewsDetail()
     {
+        if (_cyberNewsOpen is null && _cyberWebTargetUrl is null && CyberNewsWeb.Visibility == Visibility.Collapsed)
+            return;
+
         _cyberNewsOpen = null;
         _cyberWebTargetUrl = null;
         _cyberWebNavEpoch++;
@@ -735,6 +707,8 @@ public partial class MainWindow
         try
         {
             await Task.Delay(50, cts.Token);
+            while (_islandAnimating)
+                await Task.Delay(32, cts.Token);
         }
         catch (OperationCanceledException)
         {

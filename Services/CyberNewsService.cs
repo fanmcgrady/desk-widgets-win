@@ -180,6 +180,7 @@ public sealed class CyberNewsService
 
     /// <summary>未读条数（角标）；已读仍留在热点列表里。</summary>
     public int UnreadCount => _inbox.Values.Count(i => !IsReadId(i.Id) && !IsReadId(i.Link));
+    public int CachedCount => _inbox.Count;
 
     /// <summary>热点列表：最近拉取到的条目（含已读）。</summary>
     public IReadOnlyList<CyberNewsItem> CachedUnread =>

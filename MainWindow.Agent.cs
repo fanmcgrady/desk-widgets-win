@@ -332,7 +332,7 @@ public partial class MainWindow
             ? new TextBlock
             {
                 Text = "✓",
-                Foreground = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x1A, 0x0A)),
+                Foreground = (MediaBrush)FindResource("OnAccent"),
                 FontSize = 9,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = WpfHorizontalAlignment.Center,

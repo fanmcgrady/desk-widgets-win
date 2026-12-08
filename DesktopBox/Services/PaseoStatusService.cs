@@ -37,7 +37,7 @@ internal static class PaseoStatusService
                     lock (Gate)
                     {
                         _cached = info;
-                        _nextFetchUtc = DateTime.UtcNow + NextDelay(info.State);
+                        _nextFetchUtc = DateTime.UtcNow + NextDelay();
                     }
                 }
                 catch
@@ -46,7 +46,7 @@ internal static class PaseoStatusService
                     {
                         if (_cached.State == PaseoRunState.Unknown)
                             _cached = PaseoStatusInfo.Stopped;
-                        _nextFetchUtc = DateTime.UtcNow + NextDelay(PaseoRunState.Stopped);
+                        _nextFetchUtc = DateTime.UtcNow + NextDelay();
                     }
                 }
                 finally
@@ -60,14 +60,7 @@ internal static class PaseoStatusService
         lock (Gate) return _cached;
     }
 
-    private static TimeSpan NextDelay(PaseoRunState state)
-    {
-        if (PowerBudget.OnBattery)
-            return TimeSpan.FromMinutes(2);
-        return state == PaseoRunState.Running
-            ? TimeSpan.FromSeconds(45)
-            : TimeSpan.FromSeconds(20);
-    }
+    private static TimeSpan NextDelay() => TimeSpan.FromMinutes(3);
 
     private static PaseoStatusInfo ProbeFromWsl()
     {

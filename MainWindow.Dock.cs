@@ -113,6 +113,18 @@ public partial class MainWindow
     [DllImport("user32.dll")]
     private static extern bool IsZoomed(IntPtr hWnd);
 
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong")]
+    private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint dwFlags);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
 
@@ -201,23 +213,54 @@ public partial class MainWindow
         return null;
     }
 
-    /// <summary>
-    /// 贴边展开只在「桌面」时生效：前台是桌面/任务栏才允许。
-    /// 其它窗口（浏览器、IDE 等）在前台时不贴边唤出；托盘 / 双击 Ctrl 仍可开。
-    /// </summary>
-    private bool ShouldSuppressEdgeExpand(WinForms.Screen screen)
-    {
-        _ = screen;
-        EnsureHwnd();
-        var self = new WindowInteropHelper(this).Handle;
-        var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero || fg == self) return false;
+    private IntPtr _coverForeground;
+    private DateTime _coverCheckedUtc;
+    private bool _foregroundFullscreen;
+    private bool _coverHidden;
 
+    private bool IsForegroundFullscreen()
+    {
+        var hwnd = GetForegroundWindow();
+        var now = DateTime.UtcNow;
+        if (hwnd == _coverForeground && (now - _coverCheckedUtc).TotalMilliseconds < 250)
+            return _foregroundFullscreen;
+
+        _coverForeground = hwnd;
+        _coverCheckedUtc = now;
+        var screen = WinForms.Screen.PrimaryScreen;
+        _foregroundFullscreen = screen is not null && hwnd != IntPtr.Zero && IsWindowVisible(hwnd)
+            && !IsZoomed(hwnd) && !IsCloaked(hwnd) && !IsShellClass(hwnd)
+            && MonitorFromWindow(hwnd, 0) == MonitorFromPoint(
+                new NativePoint { X = screen.Bounds.Left + 8, Y = screen.Bounds.Top + 8 }, 0)
+            && (GetWindowLong32(hwnd, -16) & 0x00C00000) == 0
+            && GetWindowRect(hwnd, out var rect)
+            && rect.Left <= screen.Bounds.Left + 2 && rect.Top <= screen.Bounds.Top + 2
+            && rect.Right >= screen.Bounds.Right - 2 && rect.Bottom >= screen.Bounds.Bottom - 2;
+        return _foregroundFullscreen;
+    }
+
+    private static bool IsCloaked(IntPtr hwnd)
+        => DwmGetWindowAttribute(hwnd, 14, out var cloaked, sizeof(int)) == 0 && cloaked != 0;
+
+    private static bool IsShellClass(IntPtr hwnd)
+    {
         var cls = new System.Text.StringBuilder(64);
-        if (GetClassName(fg, cls, cls.Capacity) <= 0) return true;
+        if (GetClassName(hwnd, cls, cls.Capacity) <= 0)
+            return false;
         var name = cls.ToString();
-        // 只有桌面墙纸层 / 任务栏算「在桌面」
-        return name is not ("Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd");
+        return name is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd";
+    }
+
+    private void FinishDockVisibility()
+    {
+        if (_coverHidden)
+        {
+            if (IsVisible)
+                Hide();
+            return;
+        }
+        if (!IsVisible)
+            Show();
     }
 
     private void EnsureHwnd()
@@ -256,66 +299,347 @@ public partial class MainWindow
         return dipW > maxDip ? Math.Max(PanelWidthDip, maxDip) : dipW;
     }
 
-    private void PlaceOnScreen(WinForms.Screen screen, bool expanded)
-    {
-        _dockScreen = screen;
-        EnsureHwnd();
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var scale = DpiScale(screen);
-        var wpfScale = WpfDeviceScale(scale);
-        // 收起时只留 1 像素在主屏左缘内侧。
-        var dipW = expanded ? CapPanelWidthDip(screen, ActivePanelWidthDip) : 1.0 / scale;
-        var widthPx = expanded ? Math.Max(1, (int)Math.Round(dipW * scale)) : 1;
-        var wa = screen.WorkingArea;
-        var x = wa.Left;
-        var y = wa.Top;
-        var h = Math.Max(1, wa.Height);
-        dipW = widthPx / wpfScale;
+    private const double IslandHitWidthDip = 10;
+    private const double IslandPillWidthDip = 4;
+    private const double IslandPillHeightDip = 56;
+    private static readonly MediaColor IslandIndicatorTone = MediaColor.FromArgb(0xD4, 0x90, 0x97, 0xA6);
+    private static readonly SolidColorBrush IslandHitBrush = new(MediaColor.FromArgb(1, 0, 0, 0));
+    private readonly SolidColorBrush _islandSurfaceBrush = new();
+    private MediaColor _islandPanelTone;
+    private const int IslandOpenMs = 320;
+    private const double IslandCloseFactor = 0.75;
+    private const double IslandKeyFactor = 0.6;
 
-        // 坐标未变则跳过 MoveWindow，减少投屏时闪跳
-        if (x == _lastPlaceX && y == _lastPlaceY && widthPx == _lastPlaceW && h == _lastPlaceH
-            && Math.Abs(Width - dipW) < 0.5)
+    private readonly RectangleGeometry _islandClip = new();
+    private double _islandScale;
+    private double _islandGrowth, _islandStartGrowth, _islandStartOpacity;
+    private bool _islandAnimating;
+    private bool _webHeld;
+    private Visibility _cyberVis, _mailVis, _agentVis;
+    private bool _islandShowContent;
+    private bool _islandKeyboard;
+    private bool _islandResizeOnly;
+    private double _islandElapsedMs;
+    private TimeSpan? _islandLastFrame;
+    private int _islandFromX, _islandFromY, _islandFromW, _islandFromH;
+    private int _islandToX, _islandToY, _islandToW, _islandToH;
+
+    private void MeasureDockRect(WinForms.Screen screen, bool expanded,
+        out int x, out int y, out int widthPx, out int heightPx)
+    {
+        var scale = DpiScale(screen);
+        var wa = screen.WorkingArea;
+        x = wa.Left;
+        if (expanded)
         {
-            if (expanded) Show();
-            else Hide();
+            var dipW = CapPanelWidthDip(screen, ActivePanelWidthDip);
+            widthPx = Math.Max(1, (int)Math.Round(dipW * scale));
+            y = wa.Top;
+            heightPx = Math.Max(1, wa.Height);
             return;
         }
 
+        widthPx = Math.Max(1, (int)Math.Round(IslandHitWidthDip * scale));
+        heightPx = Math.Max(1, (int)Math.Round(IslandPillHeightDip * scale));
+        y = wa.Top + Math.Max(0, (wa.Height - heightPx) / 2);
+    }
+
+    private void ApplyDockRect(WinForms.Screen screen, int x, int y, int widthPx, int heightPx, bool showContent)
+    {
+        EnsureHwnd();
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var wpfScale = WpfDeviceScale(DpiScale(screen));
+        var dipW = widthPx / wpfScale;
+        var dipH = heightPx / wpfScale;
+
+        _dockScreen = screen;
         _lastPlaceX = x;
         _lastPlaceY = y;
         _lastPlaceW = widthPx;
-        _lastPlaceH = h;
+        _lastPlaceH = heightPx;
 
-        // 宽高按这块屏的像素来，再换成 WPF 正在用的比例，避免 200% 和 125% 叠在一起把窗口撑大
-        // MaxWidth 锁死窄栏：邮件 HTML / WebView2 内容最小宽常把窗口撑到 560+
         Width = dipW;
-        MaxWidth = expanded && _tab is not (TabMode.Cyber or TabMode.Read)
+        Height = dipH;
+        // MaxWidth 锁死窄栏：邮件 HTML / WebView2 内容最小宽常把窗口撑到 560+
+        MaxWidth = showContent && _tab is not (TabMode.Cyber or TabMode.Read)
             ? dipW
-            : double.PositiveInfinity;
-        Height = h / wpfScale;
-        MoveWindow(hwnd, x, y, widthPx, h, true);
-        if (expanded)
+            : showContent
+                ? double.PositiveInfinity
+                : dipW;
+        MoveWindow(hwnd, x, y, widthPx, heightPx, true);
+        SetIslandChrome(showContent);
+        if (_islandAnimating)
         {
-            Show();
+            _islandScale = WpfDeviceScale(wpfScale);
+            SetIslandClip(_islandStartGrowth);
+            PanelBody.Opacity = _islandStartOpacity;
         }
-        else
-        {
-            Hide();
-        }
+        FinishDockVisibility();
     }
 
-    private void PlaceExpanded()
+    private void SetIslandChrome(bool showContent)
     {
-        var prevW = _lastPlaceW;
+        PanelBody.Visibility = showContent ? Visibility.Visible : Visibility.Collapsed;
+        PanelBody.Opacity = 1;
+        PanelRevealOffset.X = 0;
+        if (!_islandAnimating)
+            PanelShell.Clip = null;
+        IslandIndicator.Visibility = showContent ? Visibility.Collapsed : Visibility.Visible;
+        if (showContent)
+        {
+            var background = (MediaBrush)FindResource("Bg");
+            if (_islandAnimating && !_islandResizeOnly && background is SolidColorBrush solid)
+            {
+                _islandPanelTone = solid.Color;
+                _islandSurfaceBrush.Color = solid.Color;
+                PanelShell.Background = _islandSurfaceBrush;
+            }
+            else
+            {
+                PanelShell.Background = background;
+            }
+            PanelShell.BorderBrush = (MediaBrush)FindResource("Line");
+            PanelShell.BorderThickness = new Thickness(0, 0, 1, 0);
+            PanelShell.CornerRadius = new CornerRadius(0);
+            return;
+        }
+
+        PanelShell.Background = IslandHitBrush;
+        PanelShell.BorderThickness = new Thickness(0);
+        PanelShell.CornerRadius = new CornerRadius(0);
+    }
+
+    private void StopIslandAnimation()
+    {
+        if (!_islandAnimating) return;
+        CompositionTarget.Rendering -= IslandRendering;
+        _islandAnimating = false;
+    }
+
+    private void PlaceOnScreen(WinForms.Screen screen, bool expanded)
+    {
+        StopIslandAnimation();
+        MeasureDockRect(screen, expanded, out var x, out var y, out var widthPx, out var heightPx);
+        var wpfScale = WpfDeviceScale(DpiScale(screen));
+        var dipW = widthPx / wpfScale;
+        if (x == _lastPlaceX && y == _lastPlaceY && widthPx == _lastPlaceW && heightPx == _lastPlaceH
+            && Math.Abs(Width - dipW) < 0.5)
+        {
+            SetIslandChrome(expanded);
+            ReleaseWebViews();
+            FinishDockVisibility();
+            return;
+        }
+
+        ApplyDockRect(screen, x, y, widthPx, heightPx, expanded);
+        ReleaseWebViews();
+    }
+
+    private void AnimateDock(bool expanded, bool keyboard = false)
+    {
+        var wasAnimating = _islandAnimating && !_islandResizeOnly;
+        _islandStartGrowth = wasAnimating ? _islandGrowth : expanded ? 0 : 1;
+        _islandStartOpacity = wasAnimating ? PanelBody.Opacity : _islandStartGrowth;
+        StopIslandAnimation();
+        _islandResizeOnly = false;
         var screen = ResolveScreen(_dockScreen)
                      ?? WinForms.Screen.PrimaryScreen
                      ?? PickDefaultDockScreen();
-        PlaceOnScreen(screen, expanded: true);
-        // 网安满屏 → 窄页签：窗口骤缩后鼠标常落在新边界外，会被 EdgeTimer 当成离开而收起
-        if (!_pinned && prevW > 0 && _lastPlaceW > 0 && _lastPlaceW < prevW - 40)
+        MeasureDockRect(screen, true, out _islandToX, out _islandToY, out _islandToW, out _islandToH);
+        MeasureDockRect(screen, false, out _islandFromX, out _islandFromY, out _islandFromW, out _islandFromH);
+        _islandShowContent = expanded;
+        _islandKeyboard = keyboard;
+        var currentRect = (_lastPlaceX, _lastPlaceY, _lastPlaceW, _lastPlaceH);
+        var expandedRect = (_islandToX, _islandToY, _islandToW, _islandToH);
+        var targetRect = expanded ? expandedRect : (_islandFromX, _islandFromY, _islandFromW, _islandFromH);
+        if (_coverHidden || (!wasAnimating && currentRect == targetRect))
+        {
+            ApplyDockRect(screen, targetRect.Item1, targetRect.Item2, targetRect.Item3, targetRect.Item4, expanded);
+            ReleaseWebViews();
+            return;
+        }
+
+        // 窗口先停在展开尺寸。表面用裁剪从指示条长出来，内容按最终大小排好，只改透明度。
+        // 网页是独立窗口，裁剪裁不到，动画期间先藏起来。
+        _islandAnimating = true;
+        HoldWebViews();
+        if (wasAnimating && currentRect == expandedRect)
+        {
+            SetIslandChrome(showContent: true);
+            SetIslandClip(_islandStartGrowth);
+            PanelBody.Opacity = _islandStartOpacity;
+        }
+        else
+        {
+            ApplyDockRect(screen, _islandToX, _islandToY, _islandToW, _islandToH, showContent: true);
+        }
+        _islandElapsedMs = 0;
+        _islandLastFrame = null;
+        CompositionTarget.Rendering += IslandRendering;
+    }
+
+    private void IslandRendering(object? sender, EventArgs e)
+    {
+        if (e is not RenderingEventArgs frame || _islandLastFrame == frame.RenderingTime)
+            return;
+
+        if (_islandLastFrame is { } previousFrame)
+            _islandElapsedMs += Math.Clamp((frame.RenderingTime - previousFrame).TotalMilliseconds, 0, 34);
+        _islandLastFrame = frame.RenderingTime;
+
+        var opening = _islandShowContent;
+        var duration = _islandResizeOnly ? 180 : _islandKeyboard
+            ? IslandOpenMs * IslandKeyFactor
+            : opening ? IslandOpenMs : IslandOpenMs * IslandCloseFactor;
+        var t = _islandElapsedMs / duration;
+        if (t >= 1)
+        {
+            var screen = ResolveScreen(_dockScreen)
+                         ?? WinForms.Screen.PrimaryScreen
+                         ?? PickDefaultDockScreen();
+            StopIslandAnimation();
+            PlaceOnScreen(screen, expanded: opening);
+            return;
+        }
+
+        if (_islandResizeOnly)
+        {
+            SetIslandClip(IslandBezier(0.22, 0.8, 0.28, 1, t));
+            return;
+        }
+
+        // 内容比外形稍晚出现，向边缘退回时先淡出。
+        var growthProgress = opening
+            ? IslandBezier(0.26, 0.35, 0.24, 1, t)
+            : IslandBezier(0.35, 0.12, 0.3, 1, IslandSpan(t, 0.06, 1));
+        var opacityProgress = opening
+            ? IslandBezier(0.22, 0.8, 0.28, 1, IslandSpan(t, 0.18, 0.86))
+            : IslandBezier(0.22, 0.8, 0.28, 1, IslandSpan(t, 0, 0.42));
+        var target = opening ? 1.0 : 0.0;
+        var grown = _islandStartGrowth + (target - _islandStartGrowth) * growthProgress;
+        PanelBody.Opacity = _islandStartOpacity + (target - _islandStartOpacity) * opacityProgress;
+        SetIslandClip(grown);
+    }
+
+    private void HoldWebViews()
+    {
+        if (_webHeld) return;
+        _webHeld = true;
+        _cyberVis = CyberNewsWeb.Visibility;
+        _mailVis = MailReadHtml.Visibility;
+        _agentVis = AgentTimeline.Visibility;
+        CyberNewsWeb.Visibility = Visibility.Collapsed;
+        MailReadHtml.Visibility = Visibility.Collapsed;
+        AgentTimeline.Visibility = Visibility.Collapsed;
+    }
+
+    private void ReleaseWebViews()
+    {
+        if (!_webHeld) return;
+        _webHeld = false;
+        CyberNewsWeb.Visibility = _cyberVis;
+        MailReadHtml.Visibility = _mailVis;
+        AgentTimeline.Visibility = _agentVis;
+    }
+
+    private void SetIslandClip(double grown)
+    {
+        _islandGrowth = grown;
+        var scale = _islandScale;
+        var heightGrowth = _islandResizeOnly ? grown : Math.Pow(grown, 1.3);
+        var inset = _islandResizeOnly ? 0 : (IslandHitWidthDip - IslandPillWidthDip) / 2 * (1 - grown);
+        var x = (_islandFromX + (_islandToX - _islandFromX) * grown - _islandToX) / scale + inset;
+        var y = (_islandFromY + (_islandToY - _islandFromY) * heightGrowth - _islandToY) / scale;
+        var w = (_islandFromW + (_islandToW - _islandFromW) * grown) / scale - inset * 2;
+        var h = (_islandFromH + (_islandToH - _islandFromH) * heightGrowth) / scale;
+        var radius = _islandResizeOnly ? 0 : Math.Min(w / 2, (2 + 24 * grown) * (1 - grown));
+        _islandClip.Rect = new Rect(x, y, Math.Max(1, w), Math.Max(1, h));
+        _islandClip.RadiusX = radius;
+        _islandClip.RadiusY = radius;
+        if (PanelShell.Clip != _islandClip)
+            PanelShell.Clip = _islandClip;
+        if (!_islandResizeOnly)
+        {
+            PanelRevealOffset.X = -10 * (1 - PanelBody.Opacity);
+            if (ReferenceEquals(PanelShell.Background, _islandSurfaceBrush))
+            {
+                var tint = IslandSpan(grown, 0, 0.11);
+                _islandSurfaceBrush.Color = IslandIndicatorTone + (_islandPanelTone - IslandIndicatorTone) * (float)tint;
+            }
+        }
+    }
+
+    private static double IslandSpan(double t, double start, double end)
+        => t <= start ? 0 : t >= end ? 1 : (t - start) / (end - start);
+
+    // CSS cubic-bezier，和 BrimDeck 的打开、收起曲线相同。
+    private static double IslandBezier(double x1, double y1, double x2, double y2, double x)
+    {
+        x = Math.Clamp(x, 0, 1);
+        var u = x;
+        for (var i = 0; i < 8; i++)
+        {
+            var slope = IslandBezierSlope(u, x1, x2);
+            if (Math.Abs(slope) < 1e-6) break;
+            u = Math.Clamp(u - (IslandBezierSample(u, x1, x2) - x) / slope, 0, 1);
+        }
+        if (Math.Abs(IslandBezierSample(u, x1, x2) - x) > 1e-5)
+        {
+            double low = 0, high = 1;
+            for (var i = 0; i < 30; i++)
+            {
+                u = (low + high) / 2;
+                if (IslandBezierSample(u, x1, x2) < x) low = u;
+                else high = u;
+            }
+        }
+        return IslandBezierSample(u, y1, y2);
+    }
+
+    private static double IslandBezierSample(double u, double a1, double a2)
+        => ((1 - 3 * a2 + 3 * a1) * u + (3 * a2 - 6 * a1)) * u * u + 3 * a1 * u;
+
+    private static double IslandBezierSlope(double u, double a1, double a2)
+        => 3 * (1 - 3 * a2 + 3 * a1) * u * u + 2 * (3 * a2 - 6 * a1) * u + 3 * a1;
+
+    private void PlaceExpanded()
+    {
+        var screen = ResolveScreen(_dockScreen)
+                     ?? WinForms.Screen.PrimaryScreen
+                     ?? PickDefaultDockScreen();
+        MeasureDockRect(screen, true, out var x, out var y, out var width, out var height);
+        var previousWidth = _islandAnimating && _islandResizeOnly
+            ? (int)Math.Round(_islandClip.Rect.Width * _islandScale)
+            : _lastPlaceW;
+        if (!_pinned && previousWidth > width + 40 &&
+            !IsPointNearExpandedPanel(WinForms.Control.MousePosition, includeEdgeHit: true))
         {
             _dock.BeginAwaitEnter();
         }
+
+        if (_coverHidden || _lastPlaceX != x || _lastPlaceY != y || _lastPlaceH != height ||
+            previousWidth <= 0 || previousWidth == width || (_islandAnimating && !_islandResizeOnly))
+        {
+            PlaceOnScreen(screen, expanded: true);
+            return;
+        }
+
+        StopIslandAnimation();
+        _islandResizeOnly = true;
+        _islandShowContent = true;
+        _islandStartGrowth = 0;
+        _islandStartOpacity = 1;
+        _islandFromX = _islandToX = x;
+        _islandFromY = _islandToY = y;
+        _islandFromH = _islandToH = height;
+        _islandFromW = previousWidth;
+        _islandToW = width;
+        _islandAnimating = true;
+        HoldWebViews();
+        ApplyDockRect(screen, x, y, Math.Max(previousWidth, width), height, showContent: true);
+        _islandElapsedMs = 0;
+        _islandLastFrame = null;
+        CompositionTarget.Rendering += IslandRendering;
     }
 
     private void PlaceCollapsed()
@@ -326,23 +650,26 @@ public partial class MainWindow
         PlaceOnScreen(screen, expanded: false);
     }
 
-    private void Expand()
+    private void Expand(bool keyboard = false, bool activate = true)
     {
         _expanded = true;
-        PlaceExpanded();
-        Activate();
+        _edgeLeaveSince = null;
+        AnimateDock(expanded: true, keyboard);
         Topmost = true;
-        RegisterTabHotkeys();
         SyncEdgeTimerInterval();
-        // 首次/每次展开都清输入焦点，保证 Alt+数字走热键而不是进 NoteEdit
-        ScheduleShellFocusReclaim();
+        if (activate)
+        {
+            Activate();
+            RegisterTabHotkeys();
+            ScheduleShellFocusReclaim();
+        }
     }
 
     /// <summary>托盘 / 菜单唤起：展开后等鼠标进侧栏再启用自动收起。</summary>
-    private void ExpandFromTray()
+    private void ExpandFromTray(bool keyboard = false)
     {
         _dock.BeginAwaitEnter();
-        Expand();
+        Expand(keyboard);
     }
 
     /// <summary>连按两下 Ctrl：展开侧栏。已经展开则置顶。</summary>
@@ -356,7 +683,7 @@ public partial class MainWindow
             ScheduleShellFocusReclaim();
             return;
         }
-        ExpandFromTray();
+        ExpandFromTray(keyboard: true);
         ScheduleShellFocusReclaim();
     }
 
@@ -998,6 +1325,7 @@ public partial class MainWindow
 
     private void UnregisterWakeHotkey()
     {
+        StopIslandAnimation();
         UnregisterTabHotkeys();
         UninstallKeyboardHook();
         if (_hwndSource != null)
@@ -1036,7 +1364,7 @@ public partial class MainWindow
             var digit = id - HotkeyIdTabBase;
             Dispatcher.BeginInvoke(() =>
             {
-                if (!_expanded) ExpandFromTray();
+                if (!_expanded) ExpandFromTray(keyboard: true);
                 else
                 {
                     Activate();
@@ -1049,7 +1377,7 @@ public partial class MainWindow
         return IntPtr.Zero;
     }
 
-    private void Collapse()
+    private void Collapse(bool keyboard = false)
     {
         try { FlushNoteSave(); }
         catch { /* 保存失败也不挡收起 */ }
@@ -1061,7 +1389,7 @@ public partial class MainWindow
         // 收起后鼠标常还在原面板位置，短暂忽略贴边展开，避免 Esc 刚藏又被左缘唤回
         _edgeHoverSince = null;
         _dock.OnCollapsed();
-        PlaceCollapsed();
+        AnimateDock(expanded: false, keyboard);
         SyncEdgeTimerInterval();
     }
 
@@ -1071,7 +1399,7 @@ public partial class MainWindow
         int ms;
         if (!_expanded)
         {
-            ms = ScreenNearLeftEdge(WinForms.Control.MousePosition) != null
+            ms = ScreenForEdgeWake(WinForms.Control.MousePosition) != null
                 ? DesktopBox.Services.PowerBudget.EdgeNearMs
                 : DesktopBox.Services.PowerBudget.EdgeIdleMs;
         }
@@ -1151,12 +1479,61 @@ public partial class MainWindow
             : "钉子：固定展开、不自动收起（F1）";
     }
 
+    private WinForms.Screen? ScreenForEdgeWake(DrawingPoint mouse)
+    {
+        var edge = ScreenNearLeftEdge(mouse);
+        if (edge != null)
+            return edge;
+        if (_expanded || _lastPlaceW <= 0 || _lastPlaceH <= 0 || _lastPlaceX == int.MinValue)
+            return null;
+        if (mouse.X < _lastPlaceX || mouse.X > _lastPlaceX + _lastPlaceW)
+            return null;
+        if (mouse.Y < _lastPlaceY || mouse.Y > _lastPlaceY + _lastPlaceH)
+            return null;
+        return ResolveScreen(_dockScreen) ?? WinForms.Screen.PrimaryScreen;
+    }
+
+    private bool IsPointOverIndicator(DrawingPoint mouse) =>
+        !_expanded && !_islandAnimating && _lastPlaceW > 0 && _lastPlaceH > 0 &&
+        mouse.X >= _lastPlaceX && mouse.X < _lastPlaceX + _lastPlaceW &&
+        mouse.Y >= _lastPlaceY && mouse.Y < _lastPlaceY + _lastPlaceH;
+
+    private void PanelShell_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
+    {
+        _edgeLeaveSince = null;
+        if (!_expanded && !_powerSuspended && !_coverHidden && !IsDockLocked() &&
+            IsPointOverIndicator(WinForms.Control.MousePosition))
+        {
+            _edgeHoverSince ??= DateTime.UtcNow;
+            SyncEdgeTimerInterval();
+        }
+    }
+
+    private DateTime? _edgeLeaveSince;
+
     private void EdgeTimer_Tick(object? sender, EventArgs e)
     {
         if (_powerSuspended) return;
+        if (_islandAnimating)
+            return;
+        if (IsForegroundFullscreen())
+        {
+            _coverHidden = true;
+            _edgeHoverSince = null;
+            if (_expanded && !_pinned)
+                Collapse();
+            else if (IsVisible)
+                Hide();
+            return;
+        }
+        if (_coverHidden)
+        {
+            _coverHidden = false;
+            if (!IsVisible)
+                Show();
+        }
         SyncEdgeTimerInterval();
         var mouse = WinForms.Control.MousePosition; // 物理像素
-        var edgeScreen = ScreenNearLeftEdge(mouse);
         var dockLocked = IsDockLocked();
 
         if (!_expanded)
@@ -1167,6 +1544,7 @@ public partial class MainWindow
                 _edgeHoverSince = null;
                 return;
             }
+            var edgeScreen = ScreenForEdgeWake(mouse);
             if (edgeScreen == null)
             {
                 _edgeHoverSince = null;
@@ -1178,8 +1556,9 @@ public partial class MainWindow
                 _edgeHoverSince = null;
                 return;
             }
-            // 非桌面（其它应用在前台）不贴边展开；托盘 / 双击 Ctrl 仍可开
-            if (ShouldSuppressEdgeExpand(edgeScreen))
+            // 只有指示条本身在应用前台时唤出侧栏，避免路过整条屏幕边缘误触。
+            var foreground = GetForegroundWindow();
+            if (!IsPointOverIndicator(mouse) && foreground != IntPtr.Zero && !IsShellClass(foreground))
             {
                 _edgeHoverSince = null;
                 return;
@@ -1192,7 +1571,7 @@ public partial class MainWindow
             _dockScreen = edgeScreen;
             _dock.ClearAwait();
             _edgeHoverSince = null;
-            Expand();
+            Expand(activate: false);
             return;
         }
 
@@ -1221,11 +1600,13 @@ public partial class MainWindow
         var editingHere = _inputFocused && IsOurWindowForeground();
         if (editingHere || IsPointNearExpandedPanel(mouse, includeEdgeHit: true))
         {
+            _edgeLeaveSince = null;
             return;
         }
 
-        // 鼠标已离开：立刻收（点外侧由鼠标钩子更早触发）
-        Collapse();
+        _edgeLeaveSince ??= DateTime.UtcNow;
+        if ((DateTime.UtcNow - _edgeLeaveSince.Value).TotalMilliseconds >= 150)
+            Collapse();
     }
 
     /// <summary>展开态下，点是否落在侧栏宽度内（物理像素）。</summary>

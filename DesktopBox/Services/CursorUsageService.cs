@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -108,12 +109,82 @@ internal static class CursorUsageService
     {
         foreach (var token in await EnumerateAccessTokensAsync().ConfigureAwait(false))
         {
+            var statusTask = FetchCursorStatusAsync(token);
             var body = await FetchUsageJsonAsync(token).ConfigureAwait(false);
+            var status = await statusTask.ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(body))
-                return ParseUsageJson(body);
+            {
+                var info = ParseUsageJson(body, status);
+                if (string.IsNullOrWhiteSpace(info.PlanName))
+                {
+                    var plan = await FetchAccountPlanAsync(token).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(plan))
+                        info = info with { State = CursorUsageState.Ok, PlanName = plan };
+                }
+                if (info.State == CursorUsageState.Ok)
+                    return info;
+            }
+            else if (status is { Unified: true, Percent: { } percent })
+            {
+                return new(CursorUsageState.Ok, percent, "", null, status.ResetAt, status.PlanName, "每周额度");
+            }
         }
 
         return CursorUsageInfo.Unavailable;
+    }
+
+    private static async Task<CursorPeriodStatus> FetchCursorStatusAsync(string token)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post,
+                "https://api2.cursor.sh/aiserver.v1.DashboardService/GetSandUsageStatus");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            request.Headers.TryAddWithoutValidation("Connect-Protocol-Version", "1");
+            request.Content = new StringContent("{}", Encoding.UTF8, "application/json");
+            using var response = await Http.SendAsync(request).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return default;
+
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+            var root = doc.RootElement;
+            var unified = root.TryGetProperty("isUnified", out var flag) && flag.ValueKind == JsonValueKind.True;
+            return new(unified, ReadText(root, "cursorPlanName"), ReadPercent(root, "usagePercent"),
+                FormatDate(ReadDate(root, "nextResetTimestampUtc")));
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException)
+        {
+            return default;
+        }
+    }
+
+    private static async Task<string?> FetchAccountPlanAsync(string token)
+    {
+        var parts = token.Split('.');
+        if (parts.Length < 2)
+            return null;
+
+        try
+        {
+            var encoded = parts[1].Replace('-', '+').Replace('_', '/');
+            using var jwt = JsonDocument.Parse(Convert.FromBase64String(encoded.PadRight((encoded.Length + 3) / 4 * 4, '=')));
+            var subject = ReadText(jwt.RootElement, "sub");
+            if (string.IsNullOrWhiteSpace(subject))
+                return null;
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, "https://cursor.com/api/usage-summary");
+            request.Headers.TryAddWithoutValidation("Cookie", "WorkosCursorSessionToken=" + Uri.EscapeDataString(subject + "::" + token));
+            using var response = await Http.SendAsync(request).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+                return null;
+
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync().ConfigureAwait(false));
+            return ReadText(doc.RootElement, "membershipType");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or TaskCanceledException or FormatException)
+        {
+            return null;
+        }
     }
 
     private static async Task<List<string>> EnumerateAccessTokensAsync()
@@ -208,22 +279,20 @@ internal static class CursorUsageService
         }
     }
 
-    private static CursorUsageInfo ParseUsageJson(string body)
+    private static CursorUsageInfo ParseUsageJson(string body, CursorPeriodStatus status)
     {
         using var doc = JsonDocument.Parse(body);
         var root = doc.RootElement;
         var plan = root.TryGetProperty("planUsage", out var p) ? p : default;
+        if (plan.ValueKind != JsonValueKind.Object && root.TryGetProperty("individualUsage", out var individual) &&
+            individual.ValueKind == JsonValueKind.Object && individual.TryGetProperty("plan", out var individualPlan))
+            plan = individualPlan;
         var msg = root.TryGetProperty("displayMessage", out var m) ? m.GetString() ?? "" : "";
-        double pct = -1;
-        if (plan.ValueKind == JsonValueKind.Object)
-        {
-            if (TryReadDouble(plan, "totalPercentUsed", out var v))
-                pct = v;
-            else if (TryReadDouble(plan, "autoPercentUsed", out var v2))
-                pct = v2;
-            else if (TryReadDouble(plan, "apiPercentUsed", out var v3))
-                pct = v3;
-        }
+        var total = ReadPercent(plan, "totalPercentUsed");
+        var auto = status.Unified ? null : ReadPercent(plan, "autoPercentUsed");
+        var api = status.Unified ? null : ReadPercent(plan, "apiPercentUsed");
+        var pct = status.Unified ? total ?? status.Percent ?? -1 :
+            auto is not null || api is not null ? Math.Max(auto ?? -1, api ?? -1) : total ?? -1;
 
         if (pct < 0 && !string.IsNullOrWhiteSpace(msg))
         {
@@ -238,24 +307,21 @@ internal static class CursorUsageService
             }
         }
 
-        string? resetHint = null;
-        string? resetAt = null;
-        if (root.TryGetProperty("billingCycleEnd", out var endEl))
-        {
-            var endMs = ParseEpochMs(endEl);
-            if (endMs is not null)
-            {
-                var local = DateTimeOffset.FromUnixTimeMilliseconds(endMs.Value).ToLocalTime();
-                resetHint = $"重置 {local:MM-dd}";
-                resetAt = local.ToString("yyyy-MM-dd HH:mm");
-            }
-        }
+        var begin = ReadDate(root, "billingCycleStart");
+        var end = ReadDate(root, "billingCycleEnd");
+        var usingWeeklyStatus = status.Unified && total is null && status.Percent is not null;
+        var weekly = status.Unified && (usingWeeklyStatus ||
+            (begin is { } from && end is { } till && Math.Round((till - from).TotalMinutes) == 10080));
+        var resetAt = usingWeeklyStatus ? status.ResetAt : FormatDate(end);
+        var planName = status.Unified && !string.IsNullOrWhiteSpace(status.PlanName)
+            ? status.PlanName : ReadText(root, "membershipType");
+        var separateGrok = status.Unified ? null : status.Percent;
 
-        if (pct < 0 && string.IsNullOrWhiteSpace(msg))
+        if (pct < 0 && separateGrok is null && string.IsNullOrWhiteSpace(planName))
             return CursorUsageInfo.Unavailable;
 
-        if (pct < 0) pct = 0;
-        return new CursorUsageInfo(CursorUsageState.Ok, pct, msg, resetHint, resetAt);
+        return new(CursorUsageState.Ok, pct, msg, null, resetAt, planName, weekly ? "每周额度" : "账期额度",
+            auto, api, separateGrok, separateGrok is null ? null : status.ResetAt);
     }
 
     private static CursorUsageInfo LoadDiskCache()
@@ -271,7 +337,9 @@ internal static class CursorUsageService
             var msg = root.TryGetProperty("message", out var m) ? m.GetString() ?? "" : "";
             var hint = root.TryGetProperty("resetHint", out var h) ? h.GetString() : null;
             var resetAt = root.TryGetProperty("resetAt", out var at) ? at.GetString() : null;
-            return new CursorUsageInfo(CursorUsageState.Ok, pct, msg, hint, resetAt);
+            return new(CursorUsageState.Ok, pct, msg, hint, resetAt, ReadText(root, "planName"),
+                ReadText(root, "quotaLabel"), ReadPercent(root, "autoPercent"), ReadPercent(root, "apiPercent"),
+                ReadPercent(root, "grokPercent"), ReadText(root, "grokResetAt"));
         }
         catch
         {
@@ -290,6 +358,12 @@ internal static class CursorUsageService
                 message = info.Message,
                 resetHint = info.ResetHint,
                 resetAt = info.ResetAt,
+                planName = info.PlanName,
+                quotaLabel = info.QuotaLabel,
+                autoPercent = info.AutoPercent,
+                apiPercent = info.ApiPercent,
+                grokPercent = info.GrokPercent,
+                grokResetAt = info.GrokResetAt,
                 savedAt = DateTime.UtcNow,
             });
             File.WriteAllText(CachePath, json);
@@ -312,14 +386,30 @@ internal static class CursorUsageService
         return false;
     }
 
-    private static long? ParseEpochMs(JsonElement el)
+    private static string? ReadText(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && obj.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()?.Trim() : null;
+
+    private static double? ReadPercent(JsonElement obj, string name) =>
+        obj.ValueKind == JsonValueKind.Object && TryReadDouble(obj, name, out var value) && double.IsFinite(value) && value >= 0
+            ? Math.Clamp(value, 0, 100) : null;
+
+    private static DateTimeOffset? ReadDate(JsonElement obj, string name)
     {
-        if (el.ValueKind == JsonValueKind.Number && el.TryGetInt64(out var n))
-            return n;
-        if (el.ValueKind == JsonValueKind.String && long.TryParse(el.GetString(), out var s))
-            return s;
+        if (obj.ValueKind != JsonValueKind.Object || !obj.TryGetProperty(name, out var value))
+            return null;
+        if (value.ValueKind == JsonValueKind.String && value.TryGetDateTimeOffset(out var date))
+            return date;
+        if (TryReadDouble(obj, name, out var unix) && unix is >= 1_000_000_000 and <= 253_402_300_799_999)
+            return unix >= 1_000_000_000_000 ? DateTimeOffset.FromUnixTimeMilliseconds((long)unix)
+                : DateTimeOffset.FromUnixTimeSeconds((long)unix);
         return null;
     }
+
+    private static string? FormatDate(DateTimeOffset? date) =>
+        date?.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
+
+    private readonly record struct CursorPeriodStatus(bool Unified, string? PlanName, double? Percent, string? ResetAt);
 
     private static async Task<string?> TryReadWslAuthTokenAsync()
     {
@@ -554,7 +644,13 @@ internal readonly record struct CursorUsageInfo(
     double PercentUsed,
     string Message,
     string? ResetHint,
-    string? ResetAt = null)
+    string? ResetAt = null,
+    string? PlanName = null,
+    string? QuotaLabel = null,
+    double? AutoPercent = null,
+    double? ApiPercent = null,
+    double? GrokPercent = null,
+    string? GrokResetAt = null)
 {
     public static CursorUsageInfo Unknown => new(CursorUsageState.Unknown, -1, "", null);
     public static CursorUsageInfo Unavailable => new(CursorUsageState.Unavailable, -1, "", null);
