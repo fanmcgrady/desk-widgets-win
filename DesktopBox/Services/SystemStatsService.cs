@@ -37,11 +37,8 @@ internal sealed class SystemStatsService : IDisposable
         CursorUsageService.Updated += OnCursorUsageUpdated;
         CodexUsageService.Updated -= OnCodexUsageUpdated;
         CodexUsageService.Updated += OnCodexUsageUpdated;
-        PaseoStatusService.Updated -= OnPaseoUpdated;
-        PaseoStatusService.Updated += OnPaseoUpdated;
         _ = CursorUsageService.PeekAndRefresh();
         _ = CodexUsageService.PeekAndRefresh();
-        _ = PaseoStatusService.PeekAndRefresh();
         _ = RefreshBotMuxAsync();
         _timer.Start();
         PublishSample();
@@ -54,7 +51,6 @@ internal sealed class SystemStatsService : IDisposable
         _suspended = false;
         CursorUsageService.Updated -= OnCursorUsageUpdated;
         CodexUsageService.Updated -= OnCodexUsageUpdated;
-        PaseoStatusService.Updated -= OnPaseoUpdated;
     }
 
     /// <summary>休眠前暂停采样。</summary>
@@ -74,7 +70,6 @@ internal sealed class SystemStatsService : IDisposable
         _timer.Start();
         PublishSample();
         _ = CodexUsageService.PeekAndRefresh();
-        _ = PaseoStatusService.PeekAndRefresh();
         _ = RefreshBotMuxAsync();
     }
 
@@ -102,15 +97,6 @@ internal sealed class SystemStatsService : IDisposable
             _dispatcher.BeginInvoke(PublishSample);
     }
 
-    private void OnPaseoUpdated()
-    {
-        if (_suspended) return;
-        if (_dispatcher.CheckAccess())
-            PublishSample();
-        else
-            _dispatcher.BeginInvoke(PublishSample);
-    }
-
     private void Tick()
     {
         if (_suspended || !_started) return;
@@ -118,7 +104,6 @@ internal sealed class SystemStatsService : IDisposable
         {
             _ = CursorUsageService.PeekAndRefresh();
             _ = CodexUsageService.PeekAndRefresh();
-            _ = PaseoStatusService.PeekAndRefresh();
             _ = RefreshBotMuxAsync();
             PublishSample();
         }
@@ -136,8 +121,7 @@ internal sealed class SystemStatsService : IDisposable
             var usage = CursorUsageService.Cached;
             var codex = CodexUsageService.Cached;
             var uptime = TimeSpan.FromMilliseconds(GetTickCount64());
-            var paseo = PaseoStatusService.Cached;
-            Sampled?.Invoke(this, new SystemStatsSample(usage, uptime, paseo, codex, _botMux));
+            Sampled?.Invoke(this, new SystemStatsSample(usage, uptime, codex, _botMux));
         }
         catch
         {
@@ -179,6 +163,5 @@ internal sealed class SystemStatsService : IDisposable
 internal readonly record struct SystemStatsSample(
     CursorUsageInfo Cursor,
     TimeSpan Uptime,
-    LocalServiceStatus Paseo,
     CodexUsageInfo Codex,
     LocalServiceStatus BotMux);

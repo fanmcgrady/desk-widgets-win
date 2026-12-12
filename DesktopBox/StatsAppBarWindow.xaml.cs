@@ -19,7 +19,7 @@ public partial class StatsAppBarWindow : Window
 {
     public const double BarHeightDip = 28;
 
-    private static readonly SolidColorBrush PaseoIdleDot = CreateFrozenBrush(0x62, 0x69, 0x75);
+    private static readonly SolidColorBrush BotMuxIdleDot = CreateFrozenBrush(0x62, 0x69, 0x75);
     private static readonly SolidColorBrush DetailTitleText = CreateFrozenBrush(0x27, 0x30, 0x3D);
     private static readonly SolidColorBrush DetailLabelText = CreateFrozenBrush(0x62, 0x69, 0x75);
     private static readonly SolidColorBrush DetailSurface = System.Windows.Media.Brushes.White;
@@ -32,7 +32,7 @@ public partial class StatsAppBarWindow : Window
     private static readonly SolidColorBrush CursorBarRed = CreateFrozenBrush(0xE8, 0x11, 0x23);
     private static readonly SolidColorBrush CursorBarBlue = CreateFrozenBrush(0x00, 0x78, 0xD4);
     private static readonly SolidColorBrush ValueText = CreateFrozenBrush(0x33, 0x33, 0x33);
-    private static readonly SolidColorBrush PaseoRunningGreen = CreateFrozenBrush(0x10, 0x7C, 0x10);
+    private static readonly SolidColorBrush BotMuxRunningDot = CreateFrozenBrush(0x10, 0x7C, 0x10);
     private static readonly SolidColorBrush NoticeFlashFg = CreateFrozenBrush(0x1B, 0x5E, 0x20);
     private static readonly SolidColorBrush NoticeBadgeGreen = CreateFrozenBrush(0x10, 0x7C, 0x10);
     private static readonly System.Windows.Media.Color NoticeFlashBg = System.Windows.Media.Color.FromRgb(0xE8, 0xF5, 0xE9);
@@ -60,7 +60,6 @@ public partial class StatsAppBarWindow : Window
     private Rectangle? _bottomPosition;
     private CursorUsageInfo _lastUsage = CursorUsageInfo.Unknown;
     private CodexUsageInfo _lastCodex = CodexUsageInfo.Unknown;
-    private LocalServiceStatus _lastPaseo = LocalServiceStatus.Unknown;
     private LocalServiceStatus _lastBotMux = LocalServiceStatus.Unknown;
     private bool _clipboardPreviewActive;
     private TimeSpan _uptime;
@@ -546,7 +545,6 @@ public partial class StatsAppBarWindow : Window
         var labels = showPreview ? Visibility.Collapsed : Visibility.Visible;
         CodexLabel.Visibility = labels;
         CursorLabel.Visibility = labels;
-        PaseoLabel.Visibility = labels;
         BotMuxLabel.Visibility = labels;
     }
 
@@ -555,13 +553,11 @@ public partial class StatsAppBarWindow : Window
         CheckQuotaAlerts(sample);
         var codexChanged = _lastCodex != sample.Codex;
         var cursorChanged = _lastUsage != sample.Cursor;
-        var paseoChanged = _lastPaseo != sample.Paseo;
         var botMuxChanged = _lastBotMux != sample.BotMux;
-        var detailsChanged = codexChanged || cursorChanged || paseoChanged || botMuxChanged ||
+        var detailsChanged = codexChanged || cursorChanged || botMuxChanged ||
             (int)_uptime.TotalMinutes != (int)sample.Uptime.TotalMinutes;
         _lastCodex = sample.Codex;
         _lastUsage = sample.Cursor;
-        _lastPaseo = sample.Paseo;
         _lastBotMux = sample.BotMux;
         _uptime = sample.Uptime;
 
@@ -579,15 +575,11 @@ public partial class StatsAppBarWindow : Window
             SetQuotaRing(CursorQuotaRing, used, 8);
             SetQuotaText(StatsCursorPct, used, sample.Cursor.State == CursorUsageState.Unknown);
         }
-        if (paseoChanged)
-        {
-            PaseoDot.Fill = sample.Paseo.State == LocalServiceRunState.Running ? PaseoRunningGreen : PaseoIdleDot;
-            PaseoStatusChip.ToolTip = $"Paseo · {sample.Paseo.Label}";
-        }
         if (botMuxChanged)
         {
-            BotMuxDot.Fill = sample.BotMux.State == LocalServiceRunState.Running ? PaseoRunningGreen : PaseoIdleDot;
-            BotMuxStatusChip.ToolTip = $"BotMux · {sample.BotMux.Label}";
+            BotMuxDot.Fill = sample.BotMux.State == LocalServiceRunState.Running ? BotMuxRunningDot : BotMuxIdleDot;
+            BotMuxLabel.Text = $"BotMux {sample.BotMux.Label}";
+            BotMuxStatusChip.ToolTip = CompactBotMuxDetails(sample.BotMux.Detail) ?? BotMuxLabel.Text;
         }
 
         if (DetailPopup.IsOpen)
@@ -702,10 +694,21 @@ public partial class StatsAppBarWindow : Window
             cursor.Children.Add(DetailText(_lastUsage.State == CursorUsageState.Unavailable ? "未登录" : "读取中"));
         }
 
-        var footer = DetailText($"Paseo {_lastPaseo.Label}   ·   BotMux {_lastBotMux.Label}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
-        footer.ToolTip = string.Join(Environment.NewLine, new[] { _lastPaseo.Detail, _lastBotMux.Detail }
-            .Where(detail => !string.IsNullOrWhiteSpace(detail)));
+        var bots = CompactBotMuxDetails(_lastBotMux.Detail);
+        var botSummary = bots is null ? "" : $"  {bots}";
+        var footer = DetailText($"BotMux {_lastBotMux.Label}{botSummary}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
+        footer.ToolTip = _lastBotMux.Detail;
         DetailRows.Children.Add(footer);
+    }
+
+    private static string? CompactBotMuxDetails(string? detail)
+    {
+        if (detail is null || !detail.StartsWith("botmux-", StringComparison.Ordinal))
+            return null;
+
+        return detail.Replace("botmux-", "#", StringComparison.Ordinal)
+            .Replace(" · ", " ", StringComparison.Ordinal)
+            .Replace(Environment.NewLine, "  /  ", StringComparison.Ordinal);
     }
 
     private static StackPanel AddDetailCard(Grid columns, int column, string title, string? subtitle = null)

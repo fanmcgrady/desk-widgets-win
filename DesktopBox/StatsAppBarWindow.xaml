@@ -55,11 +55,6 @@
           <TextBlock x:Name="StatsCursorPct" Text="…" FontSize="11" FontWeight="SemiBold"
                      Foreground="#FF27303D" VerticalAlignment="Center"/>
         </StackPanel>
-        <StackPanel x:Name="PaseoStatusChip" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
-          <Ellipse x:Name="PaseoDot" Width="6" Height="6" Fill="#FF9098A3" Margin="0,0,4,0" VerticalAlignment="Center"/>
-          <TextBlock x:Name="PaseoLabel" Text="Paseo" FontSize="10"
-                     Foreground="#FF626975" VerticalAlignment="Center"/>
-        </StackPanel>
         <StackPanel x:Name="BotMuxStatusChip" Orientation="Horizontal" VerticalAlignment="Center">
           <Ellipse x:Name="BotMuxDot" Width="6" Height="6" Fill="#FF9098A3" Margin="0,0,4,0" VerticalAlignment="Center"/>
           <TextBlock x:Name="BotMuxLabel" Text="BotMux" FontSize="10"
