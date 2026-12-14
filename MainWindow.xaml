@@ -26,7 +26,32 @@
       <Setter Property="Padding" Value="4"/>
       <Setter Property="UseLayoutRounding" Value="True"/>
     </Style>
-    <!-- 覆盖 MD 默认大按钮，侧栏内按钮默认透明文字 -->
+    <ControlTemplate x:Key="SidebarButtonTemplate" TargetType="ButtonBase">
+      <Grid>
+        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6"/>
+        <Border x:Name="StateTint" Margin="1" CornerRadius="5" IsHitTestVisible="False"/>
+        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center"
+                          VerticalAlignment="Center" RecognizesAccessKey="True"/>
+        <Border x:Name="FocusRing" Margin="-2" CornerRadius="8" BorderThickness="1"
+                BorderBrush="{StaticResource Accent}" Visibility="Collapsed" IsHitTestVisible="False"/>
+      </Grid>
+      <ControlTemplate.Triggers>
+        <Trigger Property="IsMouseOver" Value="True">
+          <Setter TargetName="StateTint" Property="Background" Value="#19073058"/>
+        </Trigger>
+        <Trigger Property="IsPressed" Value="True">
+          <Setter TargetName="StateTint" Property="Background" Value="#33073058"/>
+        </Trigger>
+        <Trigger Property="IsKeyboardFocused" Value="True">
+          <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+        </Trigger>
+        <Trigger Property="IsEnabled" Value="False">
+          <Setter Property="Opacity" Value="0.55"/>
+          <Setter TargetName="StateTint" Property="Background" Value="Transparent"/>
+        </Trigger>
+      </ControlTemplate.Triggers>
+    </ControlTemplate>
     <Style TargetType="Button">
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
@@ -35,47 +60,50 @@
       <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="Foreground" Value="{StaticResource Fg}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}"
-                    CornerRadius="4" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Background" Value="{StaticResource Hover}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Template" Value="{StaticResource SidebarButtonTemplate}"/>
     </Style>
     <Style x:Key="WhiteBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
       <Setter Property="Background" Value="{StaticResource Panel}"/>
-      <Setter Property="Foreground" Value="{StaticResource Fg}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="12,0"/>
       <Setter Property="Height" Value="30"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="bd" Background="{TemplateBinding Background}"
-                    BorderBrush="{StaticResource Line}" BorderThickness="1"
-                    CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="bd" Property="Background" Value="{StaticResource Hover}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
     </Style>
-    <Style x:Key="PrimaryBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}"/>
-    <Style x:Key="MailActionBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}"/>
-    <Style x:Key="MailGhostBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}"/>
+    <Style x:Key="PrimaryBtn" TargetType="Button" BasedOn="{StaticResource WhiteBtn}">
+      <Setter Property="Background" Value="{StaticResource Accent}"/>
+      <Setter Property="BorderBrush" Value="{StaticResource Accent}"/>
+      <Setter Property="Foreground" Value="{StaticResource OnAccent}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style x:Key="MailGhostBtn" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="Height" Value="30"/>
+    </Style>
+    <Style x:Key="DangerBtn" TargetType="Button" BasedOn="{StaticResource MailGhostBtn}">
+      <Setter Property="Foreground" Value="#FFA4262C"/>
+    </Style>
+    <Style x:Key="TodoFilterBtn" TargetType="ToggleButton">
+      <Setter Property="Template" Value="{StaticResource SidebarButtonTemplate}"/>
+      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="MinWidth" Value="48"/>
+      <Setter Property="Height" Value="28"/>
+      <Style.Triggers>
+        <Trigger Property="IsChecked" Value="True">
+          <Setter Property="Foreground" Value="{StaticResource Accent}"/>
+          <Setter Property="Background" Value="{StaticResource AccentSoft}"/>
+          <Setter Property="FontWeight" Value="SemiBold"/>
+        </Trigger>
+      </Style.Triggers>
+    </Style>
     <Style TargetType="TextBlock">
       <Setter Property="FontFamily" Value="Microsoft YaHei UI"/>
       <Setter Property="VerticalAlignment" Value="Center"/>
@@ -218,19 +246,15 @@
         <DockPanel HorizontalAlignment="Stretch" LastChildFill="False">
           <Grid DockPanel.Dock="Top" Height="28" Margin="0,0,0,6">
             <Button Content="‹" FontSize="16" Width="28" Height="28"
-                    HorizontalAlignment="Left" Click="PrevMonth_Click"
+                    HorizontalAlignment="Left" Click="PrevMonth_Click" AutomationProperties.Name="上个月"
                     Foreground="{StaticResource Muted}" Background="Transparent" BorderThickness="0"
                     Cursor="Hand"/>
             <TextBlock x:Name="MonthLabel" HorizontalAlignment="Center" VerticalAlignment="Center"
                        FontWeight="SemiBold" FontSize="14" Foreground="{StaticResource Fg}"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-              <Button Content="今天" FontSize="11" FontWeight="SemiBold"
-                      Foreground="{StaticResource Accent}" Background="Transparent" BorderThickness="0"
-                      Click="Today_Click" Padding="8,0" Height="28" Cursor="Hand"/>
-              <Button Content="›" FontSize="16" Width="28" Height="28"
-                      Click="NextMonth_Click" Foreground="{StaticResource Muted}"
-                      Background="Transparent" BorderThickness="0" Cursor="Hand"/>
-            </StackPanel>
+            <Button Content="›" FontSize="16" Width="28" Height="28" HorizontalAlignment="Right"
+                    Click="NextMonth_Click" Foreground="{StaticResource Muted}"
+                    Background="Transparent" BorderThickness="0" Cursor="Hand"
+                    AutomationProperties.Name="下个月"/>
           </Grid>
           <UniformGrid Rows="1" Columns="7" DockPanel.Dock="Top" Height="18" Margin="0,0,0,4">
             <TextBlock Text="日" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="11"/>
@@ -269,29 +293,25 @@
           <TextBlock x:Name="SyncHint" Visibility="Collapsed"/>
           <TextBlock x:Name="DueHint" Visibility="Collapsed"/>
 
-          <Grid DockPanel.Dock="Top" Margin="2,0,2,8" MinHeight="22">
-            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <TextBlock x:Name="TodoSectionTitle" Text="今日待办"
-                         FontWeight="SemiBold" FontSize="12.5"
-                         VerticalAlignment="Center" Cursor="Hand"
-                         MouseLeftButtonUp="TodoSectionTitle_Click"
-                         ToolTip="点击查看全部待办"/>
-              <TextBlock x:Name="TodoProgress" Margin="8,0,0,0"
-                         Foreground="{StaticResource Muted}" FontSize="11.5"
-                         VerticalAlignment="Center"/>
-            </StackPanel>
-            <StackPanel x:Name="ShowDoneHit" Orientation="Horizontal"
-                        HorizontalAlignment="Right" VerticalAlignment="Center"
-                        Cursor="Hand" MouseLeftButtonUp="ShowDoneHit_Click">
-              <Border x:Name="ShowDoneBox" Width="14" Height="14" CornerRadius="3"
-                      BorderThickness="1.2" BorderBrush="{StaticResource Muted}"
-                      Background="Transparent" VerticalAlignment="Center"/>
-              <TextBlock Text="显示已完成" FontSize="11.5" Margin="6,0,0,0"
-                         Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
-            </StackPanel>
-            <CheckBox x:Name="ShowDoneCheck" Visibility="Collapsed"
-                      Checked="ShowDone_Changed" Unchecked="ShowDone_Changed"/>
-          </Grid>
+          <StackPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+            <DockPanel LastChildFill="False">
+              <StackPanel DockPanel.Dock="Left" Orientation="Horizontal">
+                <ToggleButton x:Name="TodoTodayFilter" Content="今天"
+                              Style="{StaticResource TodoFilterBtn}" Click="Today_Click"/>
+                <ToggleButton x:Name="TodoAllFilter" Content="全部" Margin="4,0,0,0"
+                              Style="{StaticResource TodoFilterBtn}" Click="AllTodos_Click"/>
+              </StackPanel>
+              <CheckBox x:Name="ShowDoneCheck" DockPanel.Dock="Right" Content="显示已完成"
+                        Padding="4,0,0,0" Margin="8,0,2,0" MinHeight="28" FontSize="11.5"
+                        Click="ShowDone_Click"/>
+            </DockPanel>
+            <DockPanel Margin="2,5,2,0" LastChildFill="True">
+              <TextBlock x:Name="TodoProgress" DockPanel.Dock="Right" Margin="8,0,0,0"
+                         Foreground="{StaticResource Muted}" FontSize="11.5"/>
+              <TextBlock x:Name="TodoSectionTitle" Text="全部待办" FontWeight="SemiBold"
+                         FontSize="12.5" TextTrimming="CharacterEllipsis"/>
+            </DockPanel>
+          </StackPanel>
 
           <Border Background="{StaticResource Panel}" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1"
                   Padding="0">
@@ -428,10 +448,13 @@
                              Text="→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑/Shift+空格上翻"/>
                 </DockPanel>
                 <Grid Background="{StaticResource Panel}">
-                    <TextBlock x:Name="CyberNewsWebHint"
-                               Text="→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑上翻"
-                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                               Foreground="{StaticResource Muted}" FontSize="12.5"/>
+                    <StackPanel x:Name="CyberNewsFallback" Margin="20,16" VerticalAlignment="Top">
+                      <TextBlock x:Name="CyberNewsWebHint" Text="从左侧选择一条新闻"
+                                 Foreground="{StaticResource Muted}" FontSize="12.5" TextWrapping="Wrap"/>
+                      <TextBlock x:Name="CyberNewsWebSummary" Visibility="Collapsed" Margin="0,10,0,0"
+                                 Foreground="{StaticResource Fg}" FontSize="13" TextWrapping="Wrap"
+                                 LineHeight="21"/>
+                    </StackPanel>
                     <Grid x:Name="CyberNewsWebHost"/>
                 </Grid>
               </DockPanel>
@@ -474,7 +497,10 @@
         <!-- 笔记：单文档纯文本，无标题列表 -->
         <DockPanel x:Name="NotePanel">
           <DockPanel DockPanel.Dock="Top" Margin="0,0,0,6" MinHeight="30" LastChildFill="False">
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+            <TextBlock x:Name="NoteCharacterCount" DockPanel.Dock="Left" Text="0 字"
+                       Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center"
+                       Margin="0,0,8,0" ToolTip="不计空格、制表符和换行"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
               <Button x:Name="BtnNoteWidth" Style="{StaticResource WhiteBtn}"
                       Click="BtnNoteWidth_Click"
                       Height="30" MinWidth="72" Margin="0,0,8,0"
@@ -488,10 +514,12 @@
                 </StackPanel>
               </Button>
               <Button x:Name="BtnAddTodoFromNote" Content="加入待办"
-                      Style="{StaticResource WhiteBtn}" Height="30"
+                      Style="{StaticResource PrimaryBtn}" Height="30"
                       Click="BtnAddTodoFromNote_Click"/>
             </StackPanel>
           </DockPanel>
+          <TextBlock x:Name="NoteSaveStatus" DockPanel.Dock="Bottom" Visibility="Collapsed"
+                     Foreground="{StaticResource Fg}" TextWrapping="Wrap" Margin="0,6,0,0"/>
           <Button x:Name="BtnNotepad" DockPanel.Dock="Bottom"
                   Content="用记事本打开" Style="{StaticResource WhiteBtn}"
                   Height="34" Margin="0,8,0,0" FontSize="13"
@@ -568,10 +596,10 @@
                   <Button Content="复制正文" Style="{StaticResource MailGhostBtn}"
                           ToolTip="复制当前邮件正文到剪贴板"
                           Click="BtnMailCopyBody_Click" Margin="0,0,6,0"/>
-                  <Button Content="垃圾" Style="{StaticResource MailGhostBtn}"
+                  <Button Content="垃圾" Style="{StaticResource DangerBtn}"
                           ToolTip="标记为垃圾邮件并从列表移除（Ctrl+D）"
                           Click="BtnMailJunk_Click" Margin="0,0,6,0"/>
-                  <Button Content="回复" Style="{StaticResource MailActionBtn}"
+                  <Button Content="回复" Style="{StaticResource PrimaryBtn}"
                           Click="BtnMailReply_Click"/>
                 </StackPanel>
               </DockPanel>
@@ -583,12 +611,20 @@
                     <TextBlock x:Name="MailReadMeta" FontSize="12"
                                Foreground="{StaticResource Muted}" TextWrapping="Wrap"
                                VerticalAlignment="Top" Margin="0,0,0,10"/>
+                    <Button x:Name="BtnMailLoadImages" Content="加载外部图片" Visibility="Collapsed"
+                            Style="{StaticResource MailGhostBtn}" HorizontalAlignment="Left" Margin="0,0,0,8"
+                            ToolTip="仅允许当前邮件向图片服务器发送请求"
+                            Click="BtnMailLoadImages_Click"/>
                     <StackPanel x:Name="MailReadAttachments" Margin="0,0,0,8"/>
                   </StackPanel>
                   <!-- HTML / 纯文本二选一叠放，避免 DockPanel 只给最后一个子级铺满 -->
                   <Grid>
                     <wv2:WebView2 x:Name="MailReadHtml" Visibility="Collapsed"
-                                  DefaultBackgroundColor="#FFFFFFFF"/>
+                                  DefaultBackgroundColor="#FFFFFFFF">
+                      <wv2:WebView2.CreationProperties>
+                        <wv2:CoreWebView2CreationProperties ProfileName="DeskWidgetsMail" IsInPrivateModeEnabled="True"/>
+                      </wv2:WebView2.CreationProperties>
+                    </wv2:WebView2>
                     <ScrollViewer x:Name="MailReadPlainHost" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                       <TextBox x:Name="MailReadBody" FontSize="13.5" TextWrapping="Wrap"
@@ -678,6 +714,12 @@
                   <TextBlock Text="川大邮箱 / IMAP·SMTP" FontWeight="SemiBold" FontSize="13" Margin="0,0,0,4"/>
                   <TextBlock Text="密码仅保存在本机（Windows DPAPI）" Foreground="{StaticResource Muted}"
                              FontSize="11" Margin="0,0,0,10"/>
+                  <CheckBox x:Name="MailCfgAutoLoadImages" Content="自动加载外部图片"
+                            Foreground="{StaticResource Fg}" FontSize="12.5"
+                            Margin="0,0,0,2" Click="MailCfgAutoLoadImages_Click"/>
+                  <TextBlock Text="开启后，图片服务器可能知道你打开了邮件。"
+                             Foreground="{StaticResource Muted}" FontSize="11"
+                             TextWrapping="Wrap" Margin="0,0,0,12"/>
                   <TextBlock Text="邮箱" Foreground="{StaticResource Muted}" FontSize="11" Margin="0,0,0,2"/>
                   <Border Background="{StaticResource Hover}" CornerRadius="6" Padding="8,0" Margin="0,0,0,8">
                     <TextBox x:Name="MailCfgEmail" Style="{StaticResource PlainInput}" Height="30" FontSize="12.5"
@@ -736,8 +778,11 @@
 
         <!-- 文件：上 Everything 搜索，下 DesktopBox 配置（压缩） -->
         <DockPanel x:Name="FilePanel" Visibility="Collapsed">
-          <desktopBox:FenceSettingsPanel x:Name="FenceSettings" DockPanel.Dock="Bottom"
-                                         MaxHeight="220" Margin="0,8,0,0"/>
+          <Expander x:Name="FileFenceExpander" DockPanel.Dock="Bottom" IsExpanded="False"
+                    Header="桌面分区设置" Margin="0,8,0,0" Padding="0"
+                    Foreground="{StaticResource Fg}" HorizontalContentAlignment="Stretch">
+            <desktopBox:FenceSettingsPanel x:Name="FenceSettings" MaxHeight="220"/>
+          </Expander>
           <DockPanel>
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" LastChildFill="True">
               <Button x:Name="BtnEverythingStart" DockPanel.Dock="Right" Content="启动"
@@ -747,14 +792,15 @@
               <Border Background="{StaticResource Panel}" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1"
                       Padding="10,0">
                 <TextBox x:Name="FileSearchBox" Style="{StaticResource PlainInput}" Height="32"
-                         FontSize="13" ToolTip="回车选中第一条，上下移动，再回车打开。例如 *.pdf"
+                         AutomationProperties.Name="Everything 文件搜索" FontSize="13" ToolTip="回车选中第一条，上下移动，再回车打开。例如 *.pdf"
                          TextChanged="FileSearchBox_TextChanged"
                          PreviewKeyDown="FileSearchBox_PreviewKeyDown"
                          GotKeyboardFocus="Input_GotFocus" LostKeyboardFocus="Input_LostFocus"/>
               </Border>
             </DockPanel>
-            <TextBlock x:Name="FileSearchHint" DockPanel.Dock="Top" Margin="2,0,0,6"
-                       FontSize="11" Foreground="{StaticResource Muted}" Text="输入文件名"/>
+            <TextBlock x:Name="FileSearchHint" DockPanel.Dock="Top" Margin="2,0,2,6"
+                       MinHeight="18" FontSize="11.5" Foreground="{StaticResource Muted}" Text="输入文件名"
+                       TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             <Border Background="{StaticResource Panel}" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1">
               <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="FileSearchList"/>

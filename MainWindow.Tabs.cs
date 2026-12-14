@@ -41,11 +41,10 @@ public partial class MainWindow
 
     private void TabNote_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         _tab = TabMode.Note;
         if (_editingTodoId == null)
         {
-            EnsureActiveNote();
             ReloadNoteList();
             LoadActiveNote();
         }
@@ -55,34 +54,17 @@ public partial class MainWindow
 
     private void TabTodo_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Todo;
-        ShowAllTodos();
         StyleTabs();
-    }
-
-    private void TodoSectionTitle_Click(object sender, MouseButtonEventArgs e)
-    {
-        ExitTodoEditMode();
-        ShowAllTodos();
-        e.Handled = true;
-    }
-
-    /// <summary>取消按日筛选，列表与「待办事项」页签一致显示全部。</summary>
-    private void ShowAllTodos()
-    {
-        _filterByDay = false;
-        RebuildCalendar();
-        UpdateDueHint();
-        UpdateTodoPlaceholder();
-        ReloadTodos();
+        RefreshTodoScope();
     }
 
     private void TabMail_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Mail;
@@ -92,7 +74,7 @@ public partial class MainWindow
 
     private void TabAgent_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Agent;
@@ -104,7 +86,7 @@ public partial class MainWindow
 
     private void TabFile_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.File;
@@ -134,22 +116,27 @@ public partial class MainWindow
     private readonly DispatcherTimer _fileSearchTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
     private bool _fileSearchBusy;
     private bool _fileSearchQueued;
-    private bool _filePickAfterSearch;
+    private string? _filePickAfterSearch;
     private bool _filePicking;
     private int _fileSelected = -1;
     private string _fileSearchedText = "";
     private List<EverythingHit> _fileHits = new();
-    private readonly List<DockPanel> _fileRows = new();
-    private static readonly SolidColorBrush FileSelectedBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0xE1, 0xEF, 0xFB));
+    private readonly List<Border> _fileRows = new();
     private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x66, 0xB3));
     private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x62, 0x69, 0x75));
-    private static readonly SolidColorBrush FilePathBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x62, 0x69, 0x75));
     private static readonly System.Windows.Media.FontFamily FileGlyphFont =
         new("Segoe Fluent Icons, Segoe MDL2 Assets");
 
     private void FileSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         _filePicking = false;
+        _filePickAfterSearch = null;
+        if (_fileSelected >= 0)
+        {
+            var previous = _fileSelected;
+            _fileSelected = -1;
+            PaintFileRow(previous);
+        }
         _fileSearchTimer.Stop();
         _fileSearchTimer.Start();
     }
@@ -158,7 +145,7 @@ public partial class MainWindow
     {
         if (e.Key is Key.Down or Key.Up)
         {
-            if (_fileHits.Count == 0) return;
+            if (_fileSearchBusy || !HasCurrentFileResults()) return;
             e.Handled = true;
             // 结果已实时列出，方向键直接进入选中，不必先回车
             if (!_filePicking || _fileSelected < 0)
@@ -173,7 +160,7 @@ public partial class MainWindow
         var text = FileSearchBox.Text.Trim();
         if (_fileSearchBusy || !string.Equals(text, _fileSearchedText, StringComparison.Ordinal))
         {
-            _filePickAfterSearch = true;
+            _filePickAfterSearch = text;
             _ = RunFileSearchAsync();
             return;
         }
@@ -195,11 +182,27 @@ public partial class MainWindow
     private void SelectFile(int index)
     {
         if (index < 0 || index >= _fileRows.Count) return;
+        var previous = _fileSelected;
         _filePicking = true;
         _fileSelected = index;
-        for (var i = 0; i < _fileRows.Count; i++)
-            _fileRows[i].Background = i == index ? FileSelectedBrush : MediaBrushes.Transparent;
+        PaintFileRow(previous);
+        PaintFileRow(index);
         _fileRows[index].BringIntoView();
+    }
+
+    private bool HasCurrentFileResults() =>
+        _tab == TabMode.File && _fileHits.Count > 0 &&
+        string.Equals(FileSearchBox.Text.Trim(), _fileSearchedText, StringComparison.Ordinal);
+
+    private void PaintFileRow(int index)
+    {
+        if (index < 0 || index >= _fileRows.Count) return;
+
+        var row = _fileRows[index];
+        var selected = index == _fileSelected;
+        row.BorderBrush = selected ? (MediaBrush)FindResource("Accent") : MediaBrushes.Transparent;
+        row.Background = selected ? (MediaBrush)FindResource("AccentSoft")
+            : row.IsMouseOver ? (MediaBrush)FindResource("Hover") : MediaBrushes.Transparent;
     }
 
     private static SolidColorBrush FreezeBrush(System.Windows.Media.Color color)
@@ -249,10 +252,10 @@ public partial class MainWindow
                 await RunFileSearchOnceAsync();
             }
             while (_fileSearchQueued);
-            if (_filePickAfterSearch)
+            if (_filePickAfterSearch is { } requestedText)
             {
-                _filePickAfterSearch = false;
-                if (_fileHits.Count > 0)
+                _filePickAfterSearch = null;
+                if (requestedText == _fileSearchedText && HasCurrentFileResults())
                 {
                     SelectFile(0);
                     OpenEverythingHitAndCollapse(_fileHits[0]);
@@ -291,6 +294,7 @@ public partial class MainWindow
             FileSearchHint.Text = "输入文件名";
             return;
         }
+        FileSearchHint.Text = "正在搜索…";
         IReadOnlyList<EverythingHit> hits;
         try
         {
@@ -306,7 +310,7 @@ public partial class MainWindow
         if (!string.Equals(text, FileSearchBox.Text.Trim(), StringComparison.Ordinal))
             return;
         _fileHits = hits.ToList();
-        FileSearchHint.Text = hits.Count == 0 ? "没有结果" : $"{hits.Count} 条";
+        FileSearchHint.Text = hits.Count == 0 ? "没有匹配的文件" : $"{hits.Count} 条结果 · ↑↓ 选择，回车打开";
         foreach (var hit in hits)
         {
             var capture = hit;
@@ -334,23 +338,40 @@ public partial class MainWindow
             {
                 Text = capture.Directory,
                 FontSize = 12,
-                Foreground = FilePathBrush,
+                Foreground = (MediaBrush)FindResource("Muted"),
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 Margin = new Thickness(0, 2, 0, 0),
             };
             var textCol = new StackPanel();
             textCol.Children.Add(name);
             textCol.Children.Add(dir);
-            var row = new DockPanel
+            var content = new DockPanel();
+            DockPanel.SetDock(icon, Dock.Left);
+            content.Children.Add(icon);
+            content.Children.Add(textCol);
+
+            var index = _fileRows.Count;
+            var row = new Border
             {
-                Margin = new Thickness(10, 8, 10, 8),
+                Child = content,
+                Margin = new Thickness(4, 2, 4, 2),
+                Padding = new Thickness(8, 6, 8, 6),
+                CornerRadius = new CornerRadius(5),
+                BorderThickness = new Thickness(3, 0, 0, 0),
+                BorderBrush = MediaBrushes.Transparent,
+                Background = MediaBrushes.Transparent,
                 Cursor = WpfCursors.Hand,
                 ToolTip = capture.FullPath,
             };
-            DockPanel.SetDock(icon, Dock.Left);
-            row.Children.Add(icon);
-            row.Children.Add(textCol);
-            row.MouseLeftButtonUp += (_, _) => OpenEverythingHit(capture);
+            row.MouseEnter += (_, _) => PaintFileRow(index);
+            row.MouseLeave += (_, _) => PaintFileRow(index);
+            row.MouseLeftButtonUp += (_, _) =>
+            {
+                if (!HasCurrentFileResults() || index >= _fileRows.Count || _fileRows[index] != row)
+                    return;
+                SelectFile(index);
+                OpenEverythingHit(capture);
+            };
             _fileRows.Add(row);
             FileSearchList.Children.Add(row);
         }
@@ -384,7 +405,7 @@ public partial class MainWindow
 
     private void TabCyber_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Cyber;
@@ -394,7 +415,7 @@ public partial class MainWindow
 
     private void TabWeread_Click(object sender, MouseButtonEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Read;

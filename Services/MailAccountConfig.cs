@@ -16,6 +16,7 @@ public sealed class MailAccountConfig
     public string SmtpHost { get; set; } = "mail.scu.edu.cn";
     public int SmtpPort { get; set; } = 465;
     public bool SmtpSsl { get; set; } = true;
+    public bool AutoLoadExternalImages { get; set; }
     /// <summary>DPAPI 保护后的 Base64，不存明文密码。</summary>
     public string PasswordProtected { get; set; } = "";
 
@@ -31,18 +32,19 @@ public sealed class MailAccountConfig
         && !string.IsNullOrWhiteSpace(ImapHost)
         && !string.IsNullOrWhiteSpace(SmtpHost);
 
-    public static MailAccountConfig Load()
+    public static MailAccountConfig Load() => Load(throwOnError: false);
+
+    internal static MailAccountConfig Load(bool throwOnError)
     {
         try
         {
-            if (!File.Exists(ConfigPath)) return CreateDefault();
             var json = File.ReadAllText(ConfigPath);
-            return JsonSerializer.Deserialize<MailAccountConfig>(json) ?? CreateDefault();
+            return JsonSerializer.Deserialize<MailAccountConfig>(json)
+                ?? throw new JsonException("邮箱设置为空。");
         }
-        catch
-        {
-            return CreateDefault();
-        }
+        catch (FileNotFoundException) { return CreateDefault(); }
+        catch (DirectoryNotFoundException) { return CreateDefault(); }
+        catch when (!throwOnError) { return CreateDefault(); }
     }
 
     public static MailAccountConfig CreateDefault() => new();
@@ -52,7 +54,18 @@ public sealed class MailAccountConfig
         var dir = Path.GetDirectoryName(ConfigPath)!;
         Directory.CreateDirectory(dir);
         var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(ConfigPath, json);
+        var temporaryPath = ConfigPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(temporaryPath, json);
+            File.Move(temporaryPath, ConfigPath, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporaryPath); }
+            catch (IOException) { /* 保留原始保存错误。 */ }
+            catch (UnauthorizedAccessException) { /* 保留原始保存错误。 */ }
+        }
     }
 
     public void SetPassword(string plain)

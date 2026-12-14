@@ -65,6 +65,7 @@ public partial class MainWindow
 
     private void StopWebCacheTimers()
     {
+        CancelCyberNavigation();
         _cyberReleaseTimer?.Stop();
         _wereadReleaseTimer?.Stop();
     }

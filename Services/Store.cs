@@ -43,7 +43,6 @@ public sealed class Store
             "desk.db");
         TryMigrateFromRoaming(roamingDb, _dbPath);
         Init();
-        DedupeTodosByTitle();
     }
 
     private static void TryMigrateFromRoaming(string roamingDb, string localDb)
@@ -94,7 +93,8 @@ public sealed class Store
                     updated_at INTEGER NOT NULL,
                     deleted INTEGER NOT NULL DEFAULT 0,
                     graph_id TEXT,
-                    graph_modified_ms INTEGER NOT NULL DEFAULT 0
+                    graph_modified_ms INTEGER NOT NULL DEFAULT 0,
+                    sync_delete_blocked INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE TABLE IF NOT EXISTS notes (
                     id TEXT PRIMARY KEY,
@@ -114,7 +114,29 @@ public sealed class Store
         EnsureColumn(con, "todos", "body", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(con, "todos", "graph_id", "TEXT");
         EnsureColumn(con, "todos", "graph_modified_ms", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(con, "todos", "sync_delete_blocked", "INTEGER NOT NULL DEFAULT 0");
+        ProtectLegacyTitleDeletes(con);
         MigrateNotesToTodos(con);
+    }
+
+    private static void ProtectLegacyTitleDeletes(SqliteConnection con)
+    {
+        if (GetMeta(con, "legacy_title_deletes_checked") == "1") return;
+
+        // 旧版把按标题去重和用户主动删除写成同一个标记。保留可疑项，避免继续推送删除。
+        con.CreateCollation("legacy_title", (left, right) => StringComparer.OrdinalIgnoreCase.Compare(left?.Trim(), right?.Trim()));
+        using var cmd = con.CreateCommand();
+        cmd.CommandText =
+            """
+            UPDATE todos AS removed SET sync_delete_blocked=1
+            WHERE removed.deleted=1 AND EXISTS (
+                SELECT 1 FROM todos AS active
+                WHERE active.deleted=0
+                  AND active.title=removed.title COLLATE legacy_title
+            )
+            """;
+        cmd.ExecuteNonQuery();
+        SetMeta(con, "legacy_title_deletes_checked", "1");
     }
 
     private static void EnsureColumn(SqliteConnection con, string table, string column, string decl)
@@ -247,7 +269,7 @@ public sealed class Store
         cmd.CommandText =
             """
             SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-            FROM todos
+            FROM todos WHERE sync_delete_blocked=0
             ORDER BY updated_at ASC
             """;
         var list = new List<TodoItem>();
@@ -338,7 +360,7 @@ public sealed class Store
         cmd.CommandText =
             """
             SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-            FROM todos WHERE graph_id=$gid LIMIT 1
+            FROM todos WHERE graph_id=$gid ORDER BY deleted, updated_at DESC LIMIT 1
             """;
         cmd.Parameters.AddWithValue("$gid", graphId);
         using var r = cmd.ExecuteReader();
@@ -444,12 +466,13 @@ public sealed class Store
         tx.Commit();
     }
 
-    public void DeleteTodo(string id)
+    public void DeleteTodo(string id, long? expectedUpdatedAt = null)
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
-        cmd.CommandText = "UPDATE todos SET deleted=1, updated_at=$ts WHERE id=$id";
+        cmd.CommandText = "UPDATE todos SET deleted=1, updated_at=$ts WHERE id=$id AND deleted=0 AND ($expected IS NULL OR updated_at=$expected)";
         cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$expected", (object?)expectedUpdatedAt ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$ts", NowMs());
         cmd.ExecuteNonQuery();
     }
@@ -463,131 +486,22 @@ public sealed class Store
         cmd.ExecuteNonQuery();
     }
 
-    public void BindGraph(string id, string graphId, long graphModifiedMs)
+    public void BindGraph(string id, string graphId, long graphModifiedMs, long sentUpdatedAt)
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
-        // 绑定后抬高 updated_at，避免随后拉取用「创建时的未完成」盖掉本地勾选
         cmd.CommandText =
             """
             UPDATE todos SET graph_id=$gid, graph_modified_ms=$gm,
-                             updated_at=CASE WHEN updated_at < $gm THEN $gm ELSE updated_at END
+                             updated_at=CASE WHEN updated_at=$sent THEN CASE WHEN $gm>0 THEN $gm ELSE updated_at END
+                                             ELSE MAX(updated_at,$gm+1) END
             WHERE id=$id
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$gid", graphId);
         cmd.Parameters.AddWithValue("$gm", graphModifiedMs);
+        cmd.Parameters.AddWithValue("$sent", sentUpdatedAt);
         cmd.ExecuteNonQuery();
-    }
-
-    /// <summary>合并同标题重复待办：保留一条（优先已完成、已绑定、较新），其余软删。</summary>
-    public void DedupeTodosByTitle()
-    {
-        using var con = Open();
-        using var q = con.CreateCommand();
-        q.CommandText =
-            """
-            SELECT id, title, done, updated_at, graph_id
-            FROM todos WHERE deleted=0
-            ORDER BY title COLLATE NOCASE, done DESC, updated_at DESC
-            """;
-        var groups = new Dictionary<string, List<(string Id, int Done, long Updated, string? GraphId)>>(
-            StringComparer.OrdinalIgnoreCase);
-        using (var r = q.ExecuteReader())
-        {
-            while (r.Read())
-            {
-                var title = (r.GetString(1) ?? "").Trim();
-                if (title.Length == 0) continue;
-                if (!groups.TryGetValue(title, out var list))
-                {
-                    list = new List<(string, int, long, string?)>();
-                    groups[title] = list;
-                }
-                list.Add((
-                    r.GetString(0),
-                    (int)r.GetInt64(2),
-                    r.GetInt64(3),
-                    r.IsDBNull(4) ? null : r.GetString(4)));
-            }
-        }
-
-        var ts = NowMs();
-        foreach (var (_, list) in groups)
-        {
-            if (list.Count < 2) continue;
-            // 已完成优先，其次有 graph_id，再比 updated_at
-            var keep = list
-                .OrderByDescending(x => x.Done)
-                .ThenByDescending(x => string.IsNullOrEmpty(x.GraphId) ? 0 : 1)
-                .ThenByDescending(x => x.Updated)
-                .First();
-            foreach (var row in list)
-            {
-                if (row.Id == keep.Id) continue;
-                using var del = con.CreateCommand();
-                del.CommandText = "UPDATE todos SET deleted=1, updated_at=$ts WHERE id=$id";
-                del.Parameters.AddWithValue("$id", row.Id);
-                del.Parameters.AddWithValue("$ts", ts);
-                del.ExecuteNonQuery();
-            }
-            // 若保留项未完成但组里有已完成，抬成完成
-            if (keep.Done == 0 && list.Any(x => x.Done != 0))
-            {
-                using var up = con.CreateCommand();
-                up.CommandText = "UPDATE todos SET done=1, updated_at=$ts WHERE id=$id";
-                up.Parameters.AddWithValue("$id", keep.Id);
-                up.Parameters.AddWithValue("$ts", ts);
-                up.ExecuteNonQuery();
-            }
-        }
-    }
-
-    /// <summary>未绑定 Graph、标题相同的本地项（用于避免重复插入）。</summary>
-    public TodoItem? FindUnboundByTitle(string title) =>
-        FindByTitleCore(title, unboundOnly: true);
-
-    /// <summary>任意未删除、标题相同的本地项。</summary>
-    public TodoItem? FindActiveByTitle(string title) =>
-        FindByTitleCore(title, unboundOnly: false);
-
-    private TodoItem? FindByTitleCore(string title, bool unboundOnly)
-    {
-        title = (title ?? "").Trim();
-        if (title.Length == 0) return null;
-        using var con = Open();
-        using var cmd = con.CreateCommand();
-        cmd.CommandText = unboundOnly
-            ? """
-              SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-              FROM todos
-              WHERE deleted=0 AND (graph_id IS NULL OR graph_id='')
-                AND title=$title
-              ORDER BY updated_at DESC
-              LIMIT 1
-              """
-            : """
-              SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-              FROM todos
-              WHERE deleted=0 AND title=$title
-              ORDER BY done DESC, updated_at DESC
-              LIMIT 1
-              """;
-        cmd.Parameters.AddWithValue("$title", title);
-        using var r = cmd.ExecuteReader();
-        if (!r.Read()) return null;
-        return new TodoItem
-        {
-            Id = r.GetString(0),
-            Title = r.GetString(1),
-            Body = r.IsDBNull(2) ? "" : r.GetString(2),
-            Done = r.GetInt64(3) != 0,
-            DueDate = r.IsDBNull(4) ? null : r.GetString(4),
-            UpdatedAt = r.GetInt64(5),
-            GraphId = r.IsDBNull(6) ? null : r.GetString(6),
-            GraphModifiedMs = r.GetInt64(7),
-            Deleted = r.GetInt64(8) != 0,
-        };
     }
 
     public void TouchTodo(string id)
@@ -600,7 +514,7 @@ public sealed class Store
         cmd.ExecuteNonQuery();
     }
 
-    public void ApplyFromGraph(string id, string title, string body, bool done, string? dueDate, long graphModifiedMs, string graphId)
+    public void ApplyFromGraph(string id, string title, string body, bool done, string? dueDate, long graphModifiedMs, string graphId, long expectedUpdatedAt)
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
@@ -608,7 +522,7 @@ public sealed class Store
             """
             UPDATE todos SET title=$title, body=$body, done=$done, due_date=$due,
                              updated_at=$ts, graph_id=$gid, graph_modified_ms=$gm, deleted=0
-            WHERE id=$id
+            WHERE id=$id AND deleted=0 AND updated_at=$expected
             """;
         cmd.Parameters.AddWithValue("$id", id);
         cmd.Parameters.AddWithValue("$title", title);
@@ -616,6 +530,7 @@ public sealed class Store
         cmd.Parameters.AddWithValue("$done", done ? 1 : 0);
         cmd.Parameters.AddWithValue("$due", (object?)dueDate ?? DBNull.Value);
         cmd.Parameters.AddWithValue("$ts", graphModifiedMs);
+        cmd.Parameters.AddWithValue("$expected", expectedUpdatedAt);
         cmd.Parameters.AddWithValue("$gid", graphId);
         cmd.Parameters.AddWithValue("$gm", graphModifiedMs);
         cmd.ExecuteNonQuery();

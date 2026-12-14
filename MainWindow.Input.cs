@@ -33,7 +33,10 @@ public partial class MainWindow
         _inputFocused = true;
         // 回到侧栏编辑时关掉文件监视，避免自动保存触发回写导致光标乱跳
         if (ReferenceEquals(sender, NoteEdit))
+        {
+            ReloadWatchedNote();
             DetachNoteWatcher();
+        }
     }
 
     private void Input_LostFocus(object sender, RoutedEventArgs e)

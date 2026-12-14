@@ -38,7 +38,6 @@ public partial class MainWindow
 
     private void EnsureActiveNote()
     {
-        _activeNoteId = ScratchNoteId;
         if (_store.GetNote(ScratchNoteId) is not null)
             return;
 
@@ -47,19 +46,15 @@ public partial class MainWindow
         var others = _store.ListNotes();
         if (others.Count > 0)
         {
-            body = _notes.Read(others[0].Id);
-            if (body.Length == 0)
-                body = others[0].Body ?? "";
+            body = _notes.Read(others[0].Id) ?? others[0].Body;
         }
 
         _store.EnsureNote(ScratchNoteId, NoteFiles.TitleFromBody(body), body);
-        if (!System.IO.File.Exists(_notes.PathFor(ScratchNoteId)))
-            _notes.Write(ScratchNoteId, body);
     }
 
     private void BtnAddTodoFromNote_Click(object sender, RoutedEventArgs e)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave() || NoteEdit.IsReadOnly) return;
 
         if (_editingTodoId != null)
         {
@@ -67,7 +62,6 @@ public partial class MainWindow
             ExitTodoEditMode();
             _tab = TabMode.Todo;
             StyleTabs();
-            EnsureActiveNote();
             RebuildCalendar();
             ReloadTodos();
             return;
@@ -99,49 +93,80 @@ public partial class MainWindow
 
     private void LoadActiveNote()
     {
-        if (_editingTodoId != null) return;
-        EnsureActiveNote();
-        if (_activeNoteId == null)
+        if (_editingTodoId != null || _noteDirty) return;
+        NoteItem? backup = null;
+        try
         {
-            _noteLoading = true;
-            NoteEdit.Text = "";
-            _noteLoading = false;
-            return;
+            EnsureActiveNote();
+            backup = _store.GetNote(ScratchNoteId);
+            var file = _notes.Read(ScratchNoteId);
+            SetNoteText(file ?? backup?.Body ?? "");
+            SetNoteStatus(null);
+
+            if (file != null && NormalizeNewlines(file) != NormalizeNewlines(backup?.Body ?? ""))
+            {
+                _noteDirty = true;
+                FlushNoteSave();
+            }
         }
+        catch (Exception ex)
+        {
+            SetNoteText(backup?.Body ?? "");
+            NoteEdit.IsReadOnly = true;
+            SetNoteStatus("读取笔记失败，按 Ctrl+S 重试 · " + ShortErr(ex));
+        }
+    }
 
-        var note = _store.GetNote(_activeNoteId);
-        var fromFile = _notes.Read(_activeNoteId);
-        var body = fromFile.Length > 0 ? fromFile : (note?.Body ?? "");
-        if (fromFile.Length == 0 && body.Length > 0)
-            _notes.Write(_activeNoteId, body);
-
-        DetachNoteWatcher();
+    private void SetNoteText(string text)
+    {
         _noteLoading = true;
-        NoteEdit.Text = body;
-        _noteLoading = false;
+        try
+        {
+            NoteEdit.Text = text;
+            NoteEdit.IsReadOnly = false;
+        }
+        finally { _noteLoading = false; }
+    }
+
+    private void SetNoteStatus(string? message)
+    {
+        NoteSaveStatus.Text = message ?? "";
+        NoteSaveStatus.Visibility = message == null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void BtnNotepad_Click(object sender, RoutedEventArgs e)
     {
-        FlushNoteSave();
-        if (_editingTodoId != null)
+        if (!FlushNoteSave() || NoteEdit.IsReadOnly) return;
+
+        try
         {
-            var fid = TodoEditFileId(_editingTodoId);
-            _notes.OpenInNotepad(fid, NoteEdit.Text);
-            AttachNoteWatcher(fid); // 仅记事本外部编辑时监视
+            var fileId = _editingTodoId != null ? TodoEditFileId(_editingTodoId) : ScratchNoteId;
+            if (_editingTodoId != null || _notes.Read(fileId) == null)
+                _notes.Write(fileId, NoteEdit.Text ?? "");
+
+            AttachNoteWatcher(fileId);
+            _notes.OpenInNotepad(fileId);
             Collapse();
-            return;
         }
-        if (_activeNoteId == null) EnsureActiveNote();
-        if (_activeNoteId == null) return;
-        _notes.OpenInNotepad(_activeNoteId, NoteEdit.Text);
-        AttachNoteWatcher(_activeNoteId);
-        // 与 Esc 一样收起，把前台让给记事本
-        Collapse();
+        catch (Exception ex)
+        {
+            DetachNoteWatcher();
+            SetNoteStatus("打开记事本失败 · " + ShortErr(ex));
+        }
     }
 
     private void NoteEdit_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
+        if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            e.Handled = true;
+            if (NoteEdit.IsReadOnly)
+                LoadActiveNote();
+            else
+                FlushNoteSave();
+            return;
+        }
+
         if (e.Key != Key.Escape) return;
         if (TryHandleEscapeKey())
             e.Handled = true;
@@ -149,12 +174,28 @@ public partial class MainWindow
 
     private void NoteEdit_TextChanged(object sender, TextChangedEventArgs e)
     {
+        var editor = (System.Windows.Controls.TextBox)sender;
+        NoteCharacterCount.Text = $"{CountNoteCharacters(editor.Text):N0} 字";
         if (_noteLoading) return;
+        _noteDirty = true;
+        _noteFilePending = true;
         _noteSaveTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
         _noteSaveTimer.Stop();
         _noteSaveTimer.Tick -= NoteSaveTick;
         _noteSaveTimer.Tick += NoteSaveTick;
         _noteSaveTimer.Start();
+    }
+
+    private static int CountNoteCharacters(string text)
+    {
+        var count = 0;
+        for (var index = 0; index < text.Length;)
+        {
+            if (!char.IsWhiteSpace(text, index))
+                count++;
+            index += System.Globalization.StringInfo.GetNextTextElementLength(text.AsSpan(index));
+        }
+        return count;
     }
 
     private static string NoteWidthPrefPath =>
@@ -239,85 +280,99 @@ public partial class MainWindow
         // 单文档：无标题 chip
     }
 
-    private void FlushNoteSave()
+    private bool FlushNoteSave()
     {
         _noteSaveTimer?.Stop();
-        if (_noteLoading) return;
+        if (_noteLoading || !_noteDirty) return true;
+
         var body = NoteEdit.Text ?? "";
-
-        if (_editingTodoId != null)
-        {
-            var (title, noteBody) = NoteFiles.SplitTitleBody(body);
-            _noteWriting = true;
-            try
-            {
-                _notes.Write(TodoEditFileId(_editingTodoId), body);
-                _store.UpdateTodoContent(_editingTodoId, title, noteBody);
-            }
-            finally { _noteWriting = false; }
-            // 不在按键保存时同步，避免 RebuildCalendar 导致编辑区跳动
-            return;
-        }
-
-        EnsureActiveNote();
-        if (_activeNoteId == null) return;
-        _noteWriting = true;
         try
         {
-            _notes.Write(_activeNoteId, body);
-            _store.SaveNote(_activeNoteId, NoteFiles.TitleFromBody(body), body);
+            var todoId = _editingTodoId;
+            var fileId = todoId != null ? TodoEditFileId(todoId) : ScratchNoteId;
+            if (_noteFilePending)
+            {
+                _notes.Write(fileId, body);
+                _noteFilePending = false;
+            }
+
+            if (todoId != null)
+            {
+                var (title, noteBody) = NoteFiles.SplitTitleBody(body);
+                _store.UpdateTodoContent(todoId, title, noteBody);
+            }
+            else
+            {
+                _store.SaveNote(fileId, NoteFiles.TitleFromBody(body), body);
+            }
+
+            _noteDirty = false;
+            SetNoteStatus(null);
+            return true;
         }
-        finally { _noteWriting = false; }
+        catch (Exception ex)
+        {
+            SetNoteStatus("保存失败，编辑内容仍在侧栏。按 Ctrl+S 重试 · " + ShortErr(ex));
+            return false;
+        }
     }
 
     private void DetachNoteWatcher()
     {
         _noteWatcher?.Dispose();
         _noteWatcher = null;
+        _noteWatchedFileId = null;
         _noteReloadDebounce?.Stop();
     }
 
     private void AttachNoteWatcher(string fileId)
     {
         DetachNoteWatcher();
-        _noteWatcher = _notes.Watch(fileId, () =>
+        var watcher = _notes.Watch(fileId, () =>
         {
             Dispatcher.BeginInvoke(() =>
             {
-                if (_noteWriting) return;
-                // 正在侧栏里打字时忽略外部回写
-                if (NoteEdit.IsKeyboardFocused) return;
-                var expect = _editingTodoId != null
-                    ? TodoEditFileId(_editingTodoId)
-                    : _activeNoteId;
-                if (expect != fileId) return;
+                if (_noteWatchedFileId != fileId || _noteDirty) return;
 
                 _noteReloadDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
                 _noteReloadDebounce.Stop();
                 _noteReloadDebounce.Tick -= NoteReloadTick;
                 _noteReloadDebounce.Tick += NoteReloadTick;
-                _noteReloadDebounce.Tag = fileId;
                 _noteReloadDebounce.Start();
             });
         });
+        _noteWatcher = watcher;
+        _noteWatchedFileId = fileId;
     }
 
     private void NoteReloadTick(object? sender, EventArgs e)
     {
         _noteReloadDebounce?.Stop();
-        if (NoteEdit.IsKeyboardFocused) return;
-        var fileId = _noteReloadDebounce?.Tag as string;
-        if (fileId == null) return;
-        var text = _notes.Read(fileId);
-        var cur = NoteEdit.Text ?? "";
-        if (NormalizeNewlines(text) == NormalizeNewlines(cur)) return;
+        if (!NoteEdit.IsKeyboardFocused)
+            ReloadWatchedNote();
+    }
 
-        var caret = NoteEdit.CaretIndex;
-        _noteLoading = true;
-        NoteEdit.Text = text;
-        _noteLoading = false;
-        NoteEdit.CaretIndex = Math.Clamp(caret, 0, NoteEdit.Text?.Length ?? 0);
-        FlushNoteSave();
+    private void ReloadWatchedNote()
+    {
+        var fileId = _noteWatchedFileId;
+        if (fileId == null || _noteDirty) return;
+
+        try
+        {
+            var text = _notes.Read(fileId);
+            if (text == null || NormalizeNewlines(text) == NormalizeNewlines(NoteEdit.Text))
+                return;
+
+            var caret = NoteEdit.CaretIndex;
+            SetNoteText(text);
+            NoteEdit.CaretIndex = Math.Clamp(caret, 0, text.Length);
+            _noteDirty = true;
+            FlushNoteSave();
+        }
+        catch (Exception ex)
+        {
+            SetNoteStatus("读取记事本内容失败 · " + ShortErr(ex));
+        }
     }
 
     private static string NormalizeNewlines(string s) =>

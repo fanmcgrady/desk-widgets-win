@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
@@ -30,9 +32,58 @@ public partial class MainWindow
 {
     // ----- 邮件（IMAP/SMTP，默认 mail.scu.edu.cn） -----
 
+    private void ReloadMailAccount()
+    {
+        var previous = _mail.Account;
+        _mail.Reload();
+        var current = _mail.Account;
+        if (current == previous)
+            return;
+
+        var draft = (To: MailTo.Text, Subject: MailSubject.Text, Body: MailBody.Text);
+        if (draft.To.Length > 0 || draft.Subject.Length > 0 || draft.Body.Length > 0)
+            _mailDrafts[previous] = draft;
+        else
+            _mailDrafts.Remove(previous);
+
+        _mailDrafts.Remove(current, out var saved);
+        MailTo.Text = saved.To ?? "";
+        MailSubject.Text = saved.Subject ?? "";
+        MailBody.Text = saved.Body ?? "";
+        ResetMailMessages();
+        if (_mailView == MailView.Read)
+            ShowMailView(MailView.List);
+        SetMailStatus(null);
+    }
+
+    private void ResetMailMessages()
+    {
+        _mailCache.Clear();
+        _mailCacheInbox = null;
+        _mailCacheAtUtc = DateTime.MinValue;
+        _mailCurrent = null;
+        MailList.Children.Clear();
+        MailReadSubject.Text = "";
+        MailReadMeta.Text = "";
+        MailReadBody.Text = "";
+        MailReadAttachments.Children.Clear();
+        ClearMailHtmlView();
+        UpdateMailBadges(0);
+    }
+
+    private void InvalidateMailSelection(MailMessageKey key, MailSelectionExpiredException error)
+    {
+        if (_mailCacheInbox == key.Inbox || _mailCurrent?.Key.Inbox == key.Inbox)
+        {
+            ResetMailMessages();
+            ShowMailView(MailView.List);
+        }
+        SetMailStatus(error.Message);
+    }
+
     private async Task EnterMailTabAsync()
     {
-        _mail.Reload();
+        ReloadMailAccount();
         if (!_mail.Config.IsConfigured)
         {
             ShowMailView(MailView.Settings);
@@ -61,6 +112,8 @@ public partial class MainWindow
     {
         var wasWide = _mailView is MailView.Read or MailView.Compose;
         var willWide = view is MailView.Read or MailView.Compose;
+        if (_mailView == MailView.Read && view != MailView.Read)
+            ClearMailHtmlView();
         _mailView = view;
         MailListHost.Visibility = view == MailView.List ? Visibility.Visible : Visibility.Collapsed;
         MailReadHost.Visibility = view == MailView.Read ? Visibility.Visible : Visibility.Collapsed;
@@ -136,15 +189,15 @@ public partial class MainWindow
     /// <summary>已配置邮箱后隐藏「设置」页签，改由托盘菜单进入。</summary>
     private void UpdateMailSettingsTabVisibility()
     {
-        _mail.Reload();
         var showTab = !_mail.Config.IsConfigured || _mailView == MailView.Settings;
         MailTabSettings.Visibility = showTab ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void OpenMailSettingsFromTray()
     {
+        ReloadMailAccount();
         ExpandFromTray();
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Mail;
@@ -184,7 +237,25 @@ public partial class MainWindow
         MailCfgImapPort.Text = c.ImapPort <= 0 ? "993" : c.ImapPort.ToString();
         MailCfgSmtpHost.Text = string.IsNullOrWhiteSpace(c.SmtpHost) ? "mail.scu.edu.cn" : c.SmtpHost;
         MailCfgSmtpPort.Text = c.SmtpPort <= 0 ? "465" : c.SmtpPort.ToString();
+        MailCfgAutoLoadImages.IsChecked = c.AutoLoadExternalImages;
         MailCfgPassword.Password = ""; // 不回填明文
+    }
+
+    private void MailCfgAutoLoadImages_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var cfg = MailAccountConfig.Load(throwOnError: true);
+            cfg.AutoLoadExternalImages = MailCfgAutoLoadImages.IsChecked == true;
+            cfg.Save();
+            ReloadMailAccount();
+            SetMailStatus(null);
+        }
+        catch (Exception ex)
+        {
+            MailCfgAutoLoadImages.IsChecked = _mail.Config.AutoLoadExternalImages;
+            SetMailStatus("图片加载设置未保存 · " + ShortErr(ex));
+        }
     }
 
     private async void BtnMailSaveSettings_Click(object sender, RoutedEventArgs e)
@@ -196,7 +267,9 @@ public partial class MainWindow
             SetMailStatus("请填写完整邮箱，例如 name@scu.edu.cn");
             return;
         }
-        if (string.IsNullOrEmpty(MailCfgPassword.Password) && string.IsNullOrEmpty(_mail.Config.PasswordProtected))
+        if (string.IsNullOrEmpty(MailCfgPassword.Password) &&
+            (!string.Equals(email, _mail.Config.Email, StringComparison.OrdinalIgnoreCase) ||
+             string.IsNullOrEmpty(_mail.Config.PasswordProtected)))
         {
             SetMailStatus("请填写邮箱密码");
             return;
@@ -213,27 +286,35 @@ public partial class MainWindow
         cfg.SmtpPort = smtpPort;
         cfg.ImapSsl = imapPort == 993;
         cfg.SmtpSsl = smtpPort is 465 or 994;
-        if (!string.IsNullOrEmpty(MailCfgPassword.Password))
-            cfg.SetPassword(MailCfgPassword.Password);
-        cfg.Save();
-        _mail.Reload();
-
         _mailBusy = true;
+        MailCfgAutoLoadImages.IsEnabled = false;
+        var saved = false;
         SetMailStatus("正在测试 IMAP / SMTP…");
         try
         {
-            await _mail.TestAsync();
+            if (!string.IsNullOrEmpty(MailCfgPassword.Password))
+                cfg.SetPassword(MailCfgPassword.Password);
+            await _mail.TestAsync(cfg);
+            cfg.Save();
+            saved = true;
+            ReloadMailAccount();
             SetMailStatus("连接成功，已保存");
             MailCfgPassword.Password = "";
             ShowMailView(MailView.List);
             UpdateMailSettingsTabVisibility();
-            await ReloadMailInboxAsync(force: true);
         }
         catch (Exception ex)
         {
             SetMailStatus("连接失败：" + ShortErr(ex));
         }
-        finally { _mailBusy = false; }
+        finally
+        {
+            MailCfgAutoLoadImages.IsEnabled = true;
+            _mailBusy = false;
+        }
+
+        if (saved && _mailView == MailView.List)
+            await ReloadMailInboxAsync(force: true);
     }
 
     private async void BtnMailRefresh_Click(object sender, RoutedEventArgs e)
@@ -242,6 +323,8 @@ public partial class MainWindow
     private async Task ReloadMailInboxAsync(bool force)
     {
         if (_mailBusy) return;
+        ReloadMailAccount();
+        var account = _mail.Account;
         if (!_mail.Config.IsConfigured)
         {
             ShowMailView(MailView.Settings);
@@ -249,11 +332,11 @@ public partial class MainWindow
             return;
         }
 
-        var cacheFresh = _mailCache.Count > 0
-                         && DateTime.UtcNow - _mailCacheAtUtc < MailCacheTtl;
+        var hasCache = _mailCacheInbox?.Account == account;
+        var cacheFresh = hasCache && DateTime.UtcNow - _mailCacheAtUtc < MailCacheTtl;
 
         // 有缓存：立刻渲染；未强制且未过期则不再联网
-        if (_mailCache.Count > 0)
+        if (hasCache)
         {
             RenderMailList(_mailCache);
             SetMailStatus(FormatMailListStatus(_mailCache, fromCache: true));
@@ -274,8 +357,16 @@ public partial class MainWindow
 
         try
         {
-            var items = await Task.Run(async () => await _mail.ListInboxAsync(40));
-            _mailCache = items.ToList();
+            var snapshot = await _mail.ListInboxAsync(40);
+            ReloadMailAccount();
+            if (snapshot.Identity.Account != _mail.Account)
+                return;
+
+            if (_mailCacheInbox is { } previous && previous != snapshot.Identity)
+                ResetMailMessages();
+
+            _mailCacheInbox = snapshot.Identity;
+            _mailCache = snapshot.Messages.ToList();
             _mailCacheAtUtc = DateTime.UtcNow;
             RenderMailList(_mailCache);
             SetMailStatus(FormatMailListStatus(_mailCache, fromCache: false));
@@ -283,7 +374,9 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            if (_mailCache.Count > 0)
+            if (account != _mail.Account)
+                return;
+            if (_mailCacheInbox?.Account == account)
                 SetMailStatus("更新失败，仍显示缓存 · " + ShortErr(ex));
             else
             {
@@ -341,13 +434,17 @@ public partial class MainWindow
     {
         try
         {
-            _mail.Reload();
+            ReloadMailAccount();
             if (!_mail.Config.IsConfigured)
             {
                 UpdateMailBadges(0);
                 return;
             }
-            var n = await Task.Run(async () => await _mail.CountUnreadAsync());
+            var account = _mail.Account;
+            var n = await _mail.CountUnreadAsync();
+            if (_mail.Account != account)
+                return;
+
             UpdateMailBadges(n);
             if (!silent && _tab == TabMode.Mail && _mailView == MailView.List)
                 SetMailStatus($"未读 {n} 封");
@@ -399,7 +496,7 @@ public partial class MainWindow
         row.MouseLeftButtonUp += async (_, _) =>
         {
             if (row.Tag is MailMessageSummary s)
-                await OpenMailAsync(s.Uid);
+                await OpenMailAsync(s.Key);
         };
 
         var stack = new StackPanel { Margin = new Thickness(10, 10, 8, 10) };
@@ -447,14 +544,25 @@ public partial class MainWindow
         return row;
     }
 
-    private async Task OpenMailAsync(MailKit.UniqueId uid)
+    private async Task OpenMailAsync(MailMessageKey key)
     {
         if (_mailBusy) return;
+        ReloadMailAccount();
+        if (_mailCacheInbox != key.Inbox || _mail.Account != key.Inbox.Account)
+        {
+            InvalidateMailSelection(key, new MailSelectionExpiredException());
+            return;
+        }
+
         _mailBusy = true;
         SetMailStatus("正在打开…");
         try
         {
-            var detail = await Task.Run(async () => await _mail.GetMessageAsync(uid));
+            var detail = await _mail.GetMessageAsync(key);
+            ReloadMailAccount();
+            if (_mail.Account != key.Inbox.Account || _mailCacheInbox != key.Inbox)
+                return;
+
             _mailCurrent = detail;
             MailReadSubject.Text = detail.Subject;
             var meta = $"发件人 {detail.From}";
@@ -464,30 +572,25 @@ public partial class MainWindow
             MailReadMeta.Text = meta;
             RenderMailAttachments(detail);
             ShowMailView(MailView.Read);
-            await ShowMailBodyAsync(detail);
             SetMailStatus(detail.Attachments.Count > 0 ? $"附件 {detail.Attachments.Count} 个" : null);
+            await ShowMailBodyAsync(detail, _mail.Config.AutoLoadExternalImages);
             // 缓存里标已读，避免返回列表又整页重拉
             for (var i = 0; i < _mailCache.Count; i++)
             {
-                if (_mailCache[i].Uid != uid) continue;
+                if (_mailCache[i].Key != key) continue;
                 var old = _mailCache[i];
                 if (!old.IsRead)
                 {
-                    _mailCache[i] = new MailMessageSummary
-                    {
-                        Id = old.Id,
-                        Uid = old.Uid,
-                        Subject = old.Subject,
-                        From = old.From,
-                        Preview = old.Preview,
-                        Received = old.Received,
-                        IsRead = true,
-                    };
+                    _mailCache[i] = old with { IsRead = true };
                     if (_mailUnread > 0) UpdateMailBadges(_mailUnread - 1);
                 }
                 break;
             }
             _ = PollMailUnreadAsync(silent: true);
+        }
+        catch (MailSelectionExpiredException ex)
+        {
+            InvalidateMailSelection(key, ex);
         }
         catch (Exception ex)
         {
@@ -526,17 +629,16 @@ public partial class MainWindow
             var dock = new DockPanel { LastChildFill = true };
             var saveBtn = new WpfButton
             {
-                Content = "下载",
-                Style = (Style)FindResource("MailActionBtn"),
+                Content = "保存",
+                Style = (Style)FindResource("WhiteBtn"),
                 Tag = att,
                 Margin = new Thickness(8, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            var captureUid = detail.Uid;
             saveBtn.Click += async (_, _) =>
             {
                 if (saveBtn.Tag is not MailAttachmentInfo info) return;
-                await DownloadMailAttachmentAsync(captureUid, info);
+                await DownloadMailAttachmentAsync(detail.Key, info);
             };
             DockPanel.SetDock(saveBtn, Dock.Right);
             dock.Children.Add(saveBtn);
@@ -567,8 +669,16 @@ public partial class MainWindow
         }
     }
 
-    private async Task DownloadMailAttachmentAsync(MailKit.UniqueId uid, MailAttachmentInfo att)
+    private async Task DownloadMailAttachmentAsync(MailMessageKey key, MailAttachmentInfo att)
     {
+        if (_mailBusy) return;
+        ReloadMailAccount();
+        if (_mailCurrent?.Key != key || _mail.Account != key.Inbox.Account)
+        {
+            InvalidateMailSelection(key, new MailSelectionExpiredException());
+            return;
+        }
+
         var safeName = SanitizeFileName(att.FileName);
         var dlg = new Microsoft.Win32.SaveFileDialog
         {
@@ -576,21 +686,29 @@ public partial class MainWindow
             Title = "保存附件",
             Filter = "所有文件|*.*",
         };
-        if (dlg.ShowDialog(this) != true) return;
 
-        SetMailStatus("正在下载 " + att.FileName + "…");
+        _mailBusy = true;
         try
         {
-            var path = dlg.FileName;
-            await Task.Run(async () => await _mail.SaveAttachmentAsync(uid, att.Index, path));
-            SetMailStatus("已保存：" + path);
-            try { Process.Start(new ProcessStartInfo { FileName = path, UseShellExecute = true }); }
-            catch { /* 打开失败就算了 */ }
+            if (dlg.ShowDialog(this) != true) return;
+            ReloadMailAccount();
+            SetMailStatus("正在下载 " + safeName + "…");
+            var originMarked = await _mail.SaveAttachmentAsync(key, att.Index, dlg.FileName);
+            if (_mail.Account == key.Inbox.Account)
+            {
+                var note = originMarked ? "" : "（目标位置不支持来源标记）";
+                SetMailStatus("已保存" + note + "：" + dlg.FileName);
+            }
+        }
+        catch (MailSelectionExpiredException ex)
+        {
+            InvalidateMailSelection(key, ex);
         }
         catch (Exception ex)
         {
             SetMailStatus("下载失败：" + ShortErr(ex));
         }
+        finally { _mailBusy = false; }
     }
 
     private static string SanitizeFileName(string? name)
@@ -608,17 +726,23 @@ public partial class MainWindow
         return (bytes / (1024.0 * 1024.0)).ToString("0.##") + " MB";
     }
 
-    private async Task ShowMailBodyAsync(MailMessageDetail detail)
+    private async Task ShowMailBodyAsync(MailMessageDetail detail, bool allowExternalImages)
     {
-        var html = detail.BodyHtml?.Trim() ?? "";
+        BtnMailLoadImages.Visibility = Visibility.Collapsed;
+        var html = detail.BodyHtml;
         if (!string.IsNullOrEmpty(html))
         {
             try
             {
                 await EnsureMailHtmlAsync();
+                if (_mailView != MailView.Read || !ReferenceEquals(_mailCurrent, detail))
+                    return;
+
+                NavigateMailHtml(WrapMailHtml(html), allowExternalImages);
                 MailReadHtml.Visibility = Visibility.Visible;
                 MailReadPlainHost.Visibility = Visibility.Collapsed;
-                MailReadHtml.NavigateToString(WrapMailHtml(html));
+                BtnMailLoadImages.Visibility = !allowExternalImages && HasExternalMailImages(html)
+                    ? Visibility.Visible : Visibility.Collapsed;
                 // WebView2 加载后常把窗口撑宽，再锁回窄栏
                 if (_expanded) PlaceExpanded();
                 return;
@@ -636,6 +760,21 @@ public partial class MainWindow
         MailReadBody.Text = string.IsNullOrWhiteSpace(detail.BodyText) ? "（无正文）" : detail.BodyText;
     }
 
+    private async void BtnMailLoadImages_Click(object sender, RoutedEventArgs e)
+    {
+        if (_mailView == MailView.Read && _mailCurrent is { } detail)
+            await ShowMailBodyAsync(detail, allowExternalImages: true);
+    }
+
+    private static bool HasExternalMailImages(string html) =>
+        Regex.IsMatch(html,
+            """
+            <(?:img|source)\b[^<>]*?\s(?:src|srcset)\s*=\s*["']?\s*(?:https?:)?//
+            |<(?:img|source)\b[^<>]*?\ssrcset\s*=\s*["'][^"'<>]*?,\s+(?:https?:)?//
+            |\b(?:background\s*=\s*|url\(\s*)["']?(?:https?:)?//
+            """,
+            RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant);
+
     private async Task EnsureMailHtmlAsync()
     {
         if (_mailHtmlReady && MailReadHtml.CoreWebView2 != null) return;
@@ -643,54 +782,101 @@ public partial class MainWindow
         if (MailReadHtml.CoreWebView2 == null)
             throw new InvalidOperationException("WebView2 初始化失败");
 
-        var settings = MailReadHtml.CoreWebView2.Settings;
+        var core = MailReadHtml.CoreWebView2;
+        var settings = core.Settings;
         settings.IsStatusBarEnabled = false;
         settings.AreDefaultContextMenusEnabled = true;
         settings.AreDevToolsEnabled = false;
         settings.IsZoomControlEnabled = true;
+        settings.IsScriptEnabled = false;
+        settings.IsWebMessageEnabled = false;
+        settings.AreHostObjectsAllowed = false;
+        settings.IsGeneralAutofillEnabled = false;
+        settings.IsPasswordAutosaveEnabled = false;
 
         if (!_mailHtmlHooksBound)
         {
-            MailReadHtml.CoreWebView2.NavigationStarting += MailHtml_NavigationStarting;
-            MailReadHtml.CoreWebView2.NewWindowRequested += MailHtml_NewWindowRequested;
-            // 每封信：压掉横向滚动，并强制正文可选中复制（覆盖邮件里的 user-select:none）
-            _ = MailReadHtml.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(
-                """
-                (function(){
-                  function apply(){
-                    var root=document.documentElement;
-                    if(root){root.style.overflowX='hidden';root.style.maxWidth='100%';root.style.width='100%';}
-                    if(document.body){document.body.style.overflowX='hidden';document.body.style.maxWidth='100%';document.body.style.width='100%';}
-                    var s=document.getElementById('dw-mail-select');
-                    if(!s){s=document.createElement('style');s.id='dw-mail-select';document.documentElement.appendChild(s);}
-                    s.textContent='*{ -webkit-user-select:text!important; user-select:text!important; }';
-                  }
-                  apply();
-                  document.addEventListener('DOMContentLoaded', apply);
-                })();
-                """);
+            core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All,
+                CoreWebView2WebResourceRequestSourceKinds.Document);
+            core.WebResourceRequested += MailHtml_WebResourceRequested;
+            core.NavigationStarting += MailHtml_NavigationStarting;
+            core.FrameNavigationStarting += (_, e) => e.Cancel = true;
+            core.NewWindowRequested += MailHtml_NewWindowRequested;
             _mailHtmlHooksBound = true;
         }
         _mailHtmlReady = true;
     }
 
-    private void MailHtml_NavigationStarting(object? sender, Microsoft.Web.WebView2.Core.CoreWebView2NavigationStartingEventArgs e)
+    private const string MailPreviewHost = "desk-widgets-mail.invalid";
+    private sealed record MailPreview(string Url, byte[] Html, bool AllowExternalImages);
+    private MailPreview? _mailPreview;
+
+    private void MailHtml_WebResourceRequested(object? sender, CoreWebView2WebResourceRequestedEventArgs e)
     {
-        var uri = e.Uri ?? "";
-        if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            || uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
+        if (sender is not CoreWebView2 core)
+            return;
+
+        var uri = e.Request.Uri;
+        if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase) || uri == "about:blank")
+            return;
+
+        if (_mailPreview is { } preview)
         {
-            e.Cancel = true;
-            OpenExternalUrl(uri);
+            if (e.ResourceContext == CoreWebView2WebResourceContext.Document && uri == preview.Url &&
+                e.Request.Method == "GET")
+            {
+                var imageSources = preview.AllowExternalImages ? "data: https: http:" : "data:";
+                var headers = "Content-Type: text/html; charset=utf-8\r\n" +
+                    "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n" +
+                    $"Content-Security-Policy: default-src 'none'; img-src {imageSources}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+                e.Response = core.Environment.CreateWebResourceResponse(
+                    new MemoryStream(preview.Html, writable: false), 200, "OK", headers);
+                return;
+            }
+
+            if (preview.AllowExternalImages && e.ResourceContext == CoreWebView2WebResourceContext.Image &&
+                e.Request.Method == "GET" && IsHttpOrHttps(uri) && !IsMailPreviewAddress(uri))
+                return;
+        }
+
+        e.Response = core.Environment.CreateWebResourceResponse(null, 403, "Forbidden", "");
+    }
+
+    private void NavigateMailHtml(string html, bool allowExternalImages)
+    {
+        // 通过内存响应交付正文，避免 NavigateToString 的 2 MB 限制。
+        var preview = new MailPreview($"http://{MailPreviewHost}/{Guid.NewGuid():N}",
+            Encoding.UTF8.GetBytes(html), allowExternalImages);
+        _mailPreview = preview;
+        try { MailReadHtml.CoreWebView2.Navigate(preview.Url); }
+        catch
+        {
+            _mailPreview = null;
+            throw;
         }
     }
 
-    private void MailHtml_NewWindowRequested(object? sender, Microsoft.Web.WebView2.Core.CoreWebView2NewWindowRequestedEventArgs e)
+    private void MailHtml_NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
+    {
+        if (e.Uri == "about:blank" ||
+            (!e.IsRedirected && e.Uri == _mailPreview?.Url))
+            return;
+
+        e.Cancel = true;
+        if (e.IsUserInitiated && !e.IsRedirected && !IsMailPreviewAddress(e.Uri))
+            OpenExternalUrl(e.Uri);
+    }
+
+    private static void MailHtml_NewWindowRequested(object? sender, CoreWebView2NewWindowRequestedEventArgs e)
     {
         e.Handled = true;
-        OpenExternalUrl(e.Uri);
+        if (e.IsUserInitiated && !IsMailPreviewAddress(e.Uri))
+            OpenExternalUrl(e.Uri);
     }
+
+    private static bool IsMailPreviewAddress(string uri) =>
+        Uri.TryCreate(uri, UriKind.Absolute, out var address) &&
+        string.Equals(address.Host, MailPreviewHost, StringComparison.OrdinalIgnoreCase);
 
     private static void OpenExternalUrl(string? uri)
     {
@@ -720,7 +906,6 @@ public partial class MainWindow
     private static string WrapMailHtml(string bodyHtml)
     {
         // 强制铺满阅读区宽度，禁止左右滑动（覆盖邮件里写死的 600/700px）
-        var hasHtmlTag = bodyHtml.Contains("<html", StringComparison.OrdinalIgnoreCase);
         const string headBits = """
             <meta charset="utf-8"/>
             <meta name="viewport" content="width=device-width,initial-scale=1"/>
@@ -728,7 +913,7 @@ public partial class MainWindow
             html,body{margin:0!important;padding:0!important;width:100%!important;max-width:100%!important;overflow-x:hidden!important;background:#fff;color:#1c1b1f;}
             body{font-family:"Segoe UI","Microsoft YaHei UI",sans-serif;font-size:14px;line-height:1.55;padding:4px 2px 16px!important;word-wrap:break-word;overflow-wrap:anywhere;box-sizing:border-box;}
             *,*::before,*::after{box-sizing:border-box;max-width:100%!important;}
-            html,body,div,p,span,td,th,li,a,font,center,table,tr,tbody,thead,section,article,main,header,footer,pre,code,label,h1,h2,h3,h4,h5,h6,blockquote{-webkit-user-select:text!important;user-select:text!important;}
+            *{-webkit-user-select:text!important;user-select:text!important;}
             img,video,iframe,svg{max-width:100%!important;height:auto!important;}
             table{width:100%!important;max-width:100%!important;table-layout:fixed!important;}
             td,th{word-wrap:break-word!important;overflow-wrap:anywhere!important;}
@@ -737,26 +922,20 @@ public partial class MainWindow
             </style>
             """;
 
-        if (hasHtmlTag)
-        {
-            if (bodyHtml.Contains("</head>", StringComparison.OrdinalIgnoreCase))
-                return bodyHtml.Replace("</head>", headBits + "</head>", StringComparison.OrdinalIgnoreCase);
-            if (bodyHtml.Contains("<body", StringComparison.OrdinalIgnoreCase))
-                return bodyHtml.Replace("<body", "<head>" + headBits + "</head><body", StringComparison.OrdinalIgnoreCase);
-            return "<head>" + headBits + "</head>" + bodyHtml;
-        }
-
         return "<!DOCTYPE html><html><head>" + headBits + "</head><body>" + bodyHtml + "</body></html>";
     }
 
     private void ClearMailHtmlView()
     {
+        _mailPreview = null;
+        BtnMailLoadImages.Visibility = Visibility.Collapsed;
         try
         {
-            if (_mailHtmlReady && MailReadHtml.CoreWebView2 != null)
-                MailReadHtml.NavigateToString("<!DOCTYPE html><html><body></body></html>");
+            if (_mailHtmlReady)
+                MailReadHtml.CoreWebView2?.Navigate("about:blank");
         }
-        catch { /* 忽略 */ }
+        catch (InvalidOperationException) { /* 浏览器已经关闭 */ }
+        catch (COMException) { /* 浏览器进程已经退出 */ }
     }
 
     private void BtnMailCopyBody_Click(object sender, RoutedEventArgs e)
@@ -798,7 +977,6 @@ public partial class MainWindow
 
     private void BtnMailBack_Click(object sender, RoutedEventArgs e)
     {
-        ClearMailHtmlView();
         // 返回只渲染缓存；ShowMailView 会处理宽→窄后的误收起
         ShowMailView(MailView.List);
         if (_mailCache.Count > 0)
@@ -812,24 +990,31 @@ public partial class MainWindow
 
     private async void BtnMailJunk_Click(object sender, RoutedEventArgs e)
     {
-        if (_mailBusy || _mailCurrent == null) return;
-        var detail = _mailCurrent;
-        var wasUnread = _mailCache.FirstOrDefault(m => m.Uid == detail.Uid) is { IsRead: false };
+        if (_mailBusy) return;
+        ReloadMailAccount();
+        if (_mailCurrent is not { } detail) return;
+        var wasUnread = _mailCache.FirstOrDefault(m => m.Key == detail.Key) is { IsRead: false };
 
         _mailBusy = true;
         SetMailStatus("正在移到垃圾邮件…");
         try
         {
-            await Task.Run(async () => await _mail.MarkAsJunkAsync(detail.Uid));
-            _mailCache.RemoveAll(m => m.Uid == detail.Uid);
+            await _mail.MarkAsJunkAsync(detail.Key);
+            ReloadMailAccount();
+            if (_mail.Account != detail.Key.Inbox.Account)
+                return;
+            _mailCache.RemoveAll(m => m.Key == detail.Key);
             _mailCurrent = null;
-            ClearMailHtmlView();
             if (wasUnread && _mailUnread > 0)
                 UpdateMailBadges(_mailUnread - 1);
             ShowMailView(MailView.List);
             RenderMailList(_mailCache);
             SetMailStatus("已标记为垃圾邮件");
             _ = PollMailUnreadAsync(silent: true);
+        }
+        catch (MailSelectionExpiredException ex)
+        {
+            InvalidateMailSelection(detail.Key, ex);
         }
         catch (Exception ex)
         {
@@ -840,6 +1025,7 @@ public partial class MainWindow
 
     private void BtnMailReply_Click(object sender, RoutedEventArgs e)
     {
+        ReloadMailAccount();
         if (_mailCurrent == null) return;
         var addr = _mailCurrent.FromAddress;
         if (string.IsNullOrEmpty(addr)) addr = _mailCurrent.From;
@@ -857,6 +1043,8 @@ public partial class MainWindow
     private async void BtnMailSend_Click(object sender, RoutedEventArgs e)
     {
         if (_mailBusy) return;
+        ReloadMailAccount();
+        var account = _mail.Account;
         if (string.IsNullOrWhiteSpace(MailTo.Text))
         {
             SetMailStatus("请填写收件人");
@@ -870,7 +1058,10 @@ public partial class MainWindow
             var to = MailTo.Text;
             var subject = MailSubject.Text;
             var body = MailBody.Text;
-            await Task.Run(async () => await _mail.SendAsync(to, subject, body));
+            await _mail.SendAsync(to, subject, body);
+            ReloadMailAccount();
+            if (_mail.Account != account)
+                return;
             MailTo.Text = "";
             MailSubject.Text = "";
             MailBody.Text = "";

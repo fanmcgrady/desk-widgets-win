@@ -315,38 +315,5 @@ public partial class MainWindow
     private void AppendAgentUserBubble(string text) =>
         PostAgentUi(new { op = "user", text });
 
-    private void ShowDoneHit_Click(object sender, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        ShowDoneCheck.IsChecked = ShowDoneCheck.IsChecked != true;
-        PaintShowDoneBox();
-    }
-
-    private void PaintShowDoneBox()
-    {
-        var on = ShowDoneCheck.IsChecked == true;
-        var accent = (MediaBrush)FindResource("Accent");
-        var muted = (MediaBrush)FindResource("Muted");
-        ShowDoneBox.Background = on ? accent : MediaBrushes.Transparent;
-        ShowDoneBox.BorderBrush = on ? accent : muted;
-        ShowDoneBox.Child = on
-            ? new TextBlock
-            {
-                Text = "✓",
-                Foreground = (MediaBrush)FindResource("OnAccent"),
-                FontSize = 9,
-                FontWeight = FontWeights.SemiBold,
-                HorizontalAlignment = WpfHorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, -1, 0, 0),
-            }
-            : null;
-    }
-
-    private void ShowDone_Changed(object sender, RoutedEventArgs e)
-    {
-        _showDone = ShowDoneCheck.IsChecked == true;
-        PaintShowDoneBox();
-        if (_tab == TabMode.Todo) ReloadTodos();
-    }
 
 }

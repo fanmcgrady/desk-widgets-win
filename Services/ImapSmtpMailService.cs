@@ -1,4 +1,5 @@
 using System.IO;
+using System.Text;
 using System.Text.RegularExpressions;
 using MailKit;
 using MailKit.Net.Imap;
@@ -9,10 +10,24 @@ using MimeKit;
 
 namespace DeskWidgets.Services;
 
-public sealed class MailMessageSummary
+public readonly record struct MailAccountIdentity(string Email, string ImapHost, int ImapPort, bool ImapSsl)
 {
-    public string Id { get; init; } = "";
-    public UniqueId Uid { get; init; }
+    internal static MailAccountIdentity From(MailAccountConfig config) =>
+        new(config.Email?.Trim() ?? "", config.ImapHost?.Trim().ToUpperInvariant() ?? "", config.ImapPort, config.ImapSsl);
+}
+
+public readonly record struct MailInboxIdentity(MailAccountIdentity Account, string FolderName, uint UidValidity);
+public readonly record struct MailMessageKey(MailInboxIdentity Inbox, UniqueId Uid);
+public sealed record MailInboxSnapshot(MailInboxIdentity Identity, IReadOnlyList<MailMessageSummary> Messages);
+
+public sealed class MailSelectionExpiredException : InvalidOperationException
+{
+    internal MailSelectionExpiredException() : base("邮箱或收件箱已变化，请刷新收件箱后重新选择邮件。") { }
+}
+
+public sealed record MailMessageSummary
+{
+    public required MailMessageKey Key { get; init; }
     public string Subject { get; init; } = "";
     public string From { get; init; } = "";
     public string Preview { get; init; } = "";
@@ -30,8 +45,7 @@ public sealed class MailAttachmentInfo
 
 public sealed class MailMessageDetail
 {
-    public string Id { get; init; } = "";
-    public UniqueId Uid { get; init; }
+    public required MailMessageKey Key { get; init; }
     public string Subject { get; init; } = "";
     public string From { get; init; } = "";
     public string FromAddress { get; init; } = "";
@@ -50,21 +64,26 @@ public sealed class ImapSmtpMailService
     public ImapSmtpMailService() => _cfg = MailAccountConfig.Load();
 
     public MailAccountConfig Config => _cfg;
+    public MailAccountIdentity Account => MailAccountIdentity.From(_cfg);
     public void Reload() => _cfg = MailAccountConfig.Load();
 
-    public async Task<IReadOnlyList<MailMessageSummary>> ListInboxAsync(int top = 40, CancellationToken ct = default)
+    public async Task<MailInboxSnapshot> ListInboxAsync(int top = 40, CancellationToken ct = default)
     {
-        EnsureConfigured();
-        using var client = await ConnectImapAsync(ct).ConfigureAwait(false);
+        var config = _cfg;
+        EnsureConfigured(config);
+        using var client = await ConnectImapAsync(config, ct).ConfigureAwait(false);
         var inbox = client.Inbox;
         await inbox.OpenAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
+
+        var identity = IdentifyInbox(config, inbox);
+        if (identity.UidValidity == 0) throw new MailSelectionExpiredException();
 
         // 只拉信封 + 预览，避免每封都 GetMessage（川大邮箱会很慢）
         var uids = await inbox.SearchAsync(SearchQuery.All, ct).ConfigureAwait(false);
         if (uids.Count == 0)
         {
             await client.DisconnectAsync(true, ct).ConfigureAwait(false);
-            return Array.Empty<MailMessageSummary>();
+            return new MailInboxSnapshot(identity, Array.Empty<MailMessageSummary>());
         }
 
         var take = uids.Count <= top
@@ -88,8 +107,7 @@ public sealed class ImapSmtpMailService
             var subject = s.Envelope?.Subject;
             summaries.Add(new MailMessageSummary
             {
-                Id = uid.ToString(),
-                Uid = uid,
+                Key = new MailMessageKey(identity, uid),
                 Subject = string.IsNullOrWhiteSpace(subject) ? "(无主题)" : subject.Trim(),
                 From = FormatMailbox(s.Envelope?.From?.Mailboxes.FirstOrDefault()),
                 Preview = "",
@@ -99,17 +117,19 @@ public sealed class ImapSmtpMailService
         }
 
         await client.DisconnectAsync(true, ct).ConfigureAwait(false);
-        return summaries;
+        return new MailInboxSnapshot(identity, summaries);
     }
 
-    public async Task<MailMessageDetail> GetMessageAsync(UniqueId uid, CancellationToken ct = default)
+    public async Task<MailMessageDetail> GetMessageAsync(MailMessageKey key, CancellationToken ct = default)
     {
-        EnsureConfigured();
-        using var client = await ConnectImapAsync(ct).ConfigureAwait(false);
+        var config = RequireAccount(key);
+        using var client = await ConnectImapAsync(config, ct).ConfigureAwait(false);
         var inbox = client.Inbox;
         await inbox.OpenAsync(FolderAccess.ReadWrite, ct).ConfigureAwait(false);
-        var msg = await inbox.GetMessageAsync(uid, ct).ConfigureAwait(false);
-        try { await inbox.AddFlagsAsync(uid, MessageFlags.Seen, true, ct).ConfigureAwait(false); }
+        RequireInbox(key, IdentifyInbox(config, inbox));
+        var msg = await inbox.GetMessageAsync(key.Uid, ct).ConfigureAwait(false);
+        RequireInbox(key, IdentifyInbox(config, inbox));
+        try { await inbox.AddFlagsAsync(key.Uid, MessageFlags.Seen, true, ct).ConfigureAwait(false); }
         catch { /* 部分服务器标记已读会失败，忽略 */ }
 
         var fromMb = msg.From.Mailboxes.FirstOrDefault();
@@ -124,8 +144,7 @@ public sealed class ImapSmtpMailService
         var attachments = ListAttachments(msg);
         var detail = new MailMessageDetail
         {
-            Id = uid.ToString(),
-            Uid = uid,
+            Key = key,
             Subject = string.IsNullOrWhiteSpace(msg.Subject) ? "(无主题)" : msg.Subject.Trim(),
             From = FormatMailbox(fromMb),
             FromAddress = fromMb?.Address ?? "",
@@ -140,51 +159,111 @@ public sealed class ImapSmtpMailService
         return detail;
     }
 
-    public async Task SaveAttachmentAsync(UniqueId uid, int attachmentIndex, string savePath, CancellationToken ct = default)
+    public async Task<bool> SaveAttachmentAsync(MailMessageKey key, int attachmentIndex, string savePath, CancellationToken ct = default)
     {
-        EnsureConfigured();
-        using var client = await ConnectImapAsync(ct).ConfigureAwait(false);
+        var config = RequireAccount(key);
+        using var client = await ConnectImapAsync(config, ct).ConfigureAwait(false);
         var inbox = client.Inbox;
         await inbox.OpenAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
-        var msg = await inbox.GetMessageAsync(uid, ct).ConfigureAwait(false);
+        RequireInbox(key, IdentifyInbox(config, inbox));
+        var msg = await inbox.GetMessageAsync(key.Uid, ct).ConfigureAwait(false);
+        RequireInbox(key, IdentifyInbox(config, inbox));
         var parts = CollectAttachmentParts(msg);
         if (attachmentIndex < 0 || attachmentIndex >= parts.Count)
             throw new InvalidOperationException("附件不存在或已失效。");
 
-        var part = parts[attachmentIndex];
-        await using (var fs = File.Create(savePath))
+        var content = parts[attachmentIndex].Content
+            ?? throw new InvalidOperationException("附件内容为空。");
+        await client.DisconnectAsync(true, ct).ConfigureAwait(false);
+        return await SaveAttachmentFileAsync(savePath, content.DecodeToAsync, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> SaveAttachmentFileAsync(string savePath, Func<Stream, CancellationToken, Task> write,
+        CancellationToken ct)
+    {
+        var directory = Path.GetDirectoryName(Path.GetFullPath(savePath))!;
+        var temporaryPath = Path.Combine(directory, $".desk-widgets-{Guid.NewGuid():N}.tmp");
+        try
         {
-            if (part.Content == null)
-                throw new InvalidOperationException("附件内容为空。");
-            await part.Content.DecodeToAsync(fs, ct).ConfigureAwait(false);
+            await using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                await write(stream, ct).ConfigureAwait(false);
+                await stream.FlushAsync(ct).ConfigureAwait(false);
+            }
+
+            var originMarked = await MarkAttachmentOriginAsync(temporaryPath, ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+            File.Move(temporaryPath, savePath, overwrite: true);
+            return originMarked;
         }
+        finally
+        {
+            try { File.Delete(temporaryPath); }
+            catch (IOException) { /* 保留原始保存错误。 */ }
+            catch (UnauthorizedAccessException) { /* 保留原始保存错误。 */ }
+        }
+    }
+
+    private static async Task<bool> MarkAttachmentOriginAsync(string path, CancellationToken ct)
+    {
+        try
+        {
+            await File.WriteAllTextAsync(path + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n",
+                Encoding.ASCII, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (NotSupportedException) { return false; }
+        catch (IOException ex) when ((ex.HResult & 0xffff) is 1 or 50 or 87 or 123)
+        {
+            // 部分移动磁盘及网络共享不支持备用数据流。
+            return false;
+        }
+    }
+
+    public async Task MarkAsJunkAsync(MailMessageKey key, CancellationToken ct = default)
+    {
+        var config = RequireAccount(key);
+        using var client = await ConnectImapAsync(config, ct).ConfigureAwait(false);
+        var inbox = client.Inbox;
+        await inbox.OpenAsync(FolderAccess.ReadWrite, ct).ConfigureAwait(false);
+        RequireInbox(key, IdentifyInbox(config, inbox));
+
+        var junk = await ResolveJunkFolderAsync(client, ct).ConfigureAwait(false);
+        RequireSafeJunkMove(client.Capabilities, inbox.FullName, junk);
+        RequireInbox(key, IdentifyInbox(config, inbox));
+        await inbox.MoveToAsync(key.Uid, junk!, ct).ConfigureAwait(false);
 
         await client.DisconnectAsync(true, ct).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// 标记为垃圾邮件：优先移到 Junk/垃圾邮件 文件夹；找不到则标删除并 Expunge。
-    /// 比「拒收发件人」更稳——拒收要改服务器过滤规则，川大 IMAP 一般不开放。
-    /// </summary>
-    public async Task MarkAsJunkAsync(UniqueId uid, CancellationToken ct = default)
+    private static void RequireSafeJunkMove(ImapCapabilities capabilities, string inboxName, IMailFolder? junk)
     {
-        EnsureConfigured();
-        using var client = await ConnectImapAsync(ct).ConfigureAwait(false);
-        var inbox = client.Inbox;
-        await inbox.OpenAsync(FolderAccess.ReadWrite, ct).ConfigureAwait(false);
+        // MailKit 在缺少 MOVE 时会回退为复制和删除，缺少 UIDPLUS 时会改用邮件序号移动。
+        const ImapCapabilities required = ImapCapabilities.Move | ImapCapabilities.UidPlus;
+        if ((capabilities & required) != required)
+            throw new NotSupportedException("邮箱服务器不支持按 UID 安全移动邮件，原邮件已保留。");
 
-        var junk = await ResolveJunkFolderAsync(client, ct).ConfigureAwait(false);
-        if (junk != null)
-        {
-            await inbox.MoveToAsync(uid, junk, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            await inbox.AddFlagsAsync(uid, MessageFlags.Deleted, true, ct).ConfigureAwait(false);
-            await inbox.ExpungeAsync(ct).ConfigureAwait(false);
-        }
+        if (junk == null || !junk.Exists || (junk.Attributes & (FolderAttributes.NoSelect | FolderAttributes.Trash)) != 0 ||
+            string.Equals(junk.FullName, inboxName, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("找不到可用的垃圾邮件文件夹，原邮件已保留。");
+    }
 
-        await client.DisconnectAsync(true, ct).ConfigureAwait(false);
+    private MailAccountConfig RequireAccount(MailMessageKey key)
+    {
+        var config = _cfg;
+        if (MailAccountIdentity.From(config) != key.Inbox.Account)
+            throw new MailSelectionExpiredException();
+        EnsureConfigured(config);
+        return config;
+    }
+
+    private static MailInboxIdentity IdentifyInbox(MailAccountConfig config, IMailFolder folder) =>
+        new(MailAccountIdentity.From(config), folder.FullName, folder.UidValidity);
+
+    private static void RequireInbox(MailMessageKey key, MailInboxIdentity current)
+    {
+        if (current.UidValidity == 0 || key.Inbox != current)
+            throw new MailSelectionExpiredException();
     }
 
     private static async Task<IMailFolder?> ResolveJunkFolderAsync(ImapClient client, CancellationToken ct)
@@ -194,7 +273,7 @@ public sealed class ImapSmtpMailService
             var special = client.GetFolder(SpecialFolder.Junk);
             if (special != null) return special;
         }
-        catch
+        catch (NotSupportedException)
         {
             /* 服务器未声明 SPECIAL-USE \Junk */
         }
@@ -202,8 +281,11 @@ public sealed class ImapSmtpMailService
         // 常见中英文垃圾箱名（川大 Coremail 等多用「垃圾邮件」）
         string[] names =
         [
-            "垃圾邮件", "垃圾箱", "Junk", "Spam", "Junk E-mail", "Bulk Mail", "Junk Email",
+            "垃圾邮件", "Junk", "Spam", "Junk E-mail", "Bulk Mail", "Junk Email",
         ];
+
+        if (client.PersonalNamespaces.Count == 0)
+            return null;
 
         try
         {
@@ -215,7 +297,7 @@ public sealed class ImapSmtpMailService
                     var f = await personal.GetSubfolderAsync(name, ct).ConfigureAwait(false);
                     if (f != null) return f;
                 }
-                catch
+                catch (FolderNotFoundException)
                 {
                     /* 没有该子文件夹 */
                 }
@@ -229,9 +311,9 @@ public sealed class ImapSmtpMailService
                     return sub;
             }
         }
-        catch
+        catch (FolderNotFoundException)
         {
-            /* 命名空间枚举失败则走删除兜底 */
+            /* 没有可用的垃圾邮件文件夹。 */
         }
 
         return null;
@@ -299,15 +381,16 @@ public sealed class ImapSmtpMailService
 
     public async Task SendAsync(string to, string subject, string body, CancellationToken ct = default)
     {
-        EnsureConfigured();
+        var config = _cfg;
+        EnsureConfigured(config);
         var addresses = SplitAddresses(to);
         if (addresses.Count == 0)
             throw new InvalidOperationException("请填写收件人邮箱。");
 
         var message = new MimeMessage();
         message.From.Add(new MailboxAddress(
-            string.IsNullOrWhiteSpace(_cfg.DisplayName) ? _cfg.Email : _cfg.DisplayName,
-            _cfg.Email.Trim()));
+            string.IsNullOrWhiteSpace(config.DisplayName) ? config.Email : config.DisplayName,
+            config.Email.Trim()));
         foreach (var a in addresses)
             message.To.Add(MailboxAddress.Parse(a));
         message.Subject = subject ?? "";
@@ -317,12 +400,7 @@ public sealed class ImapSmtpMailService
         };
 
         using var smtp = new SmtpClient();
-        smtp.ServerCertificateValidationCallback = (_, _, _, _) => true;
-        var secure = _cfg.SmtpSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
-        // 465 用 SslOnConnect；587 常用 StartTls
-        if (_cfg.SmtpPort == 587) secure = SecureSocketOptions.StartTls;
-        await smtp.ConnectAsync(_cfg.SmtpHost.Trim(), _cfg.SmtpPort, secure, ct).ConfigureAwait(false);
-        await smtp.AuthenticateAsync(_cfg.Email.Trim(), _cfg.GetPassword(), ct).ConfigureAwait(false);
+        await ConnectSmtpAsync(smtp, config, ct).ConfigureAwait(false);
         await smtp.SendAsync(message, ct).ConfigureAwait(false);
         await smtp.DisconnectAsync(true, ct).ConfigureAwait(false);
     }
@@ -330,8 +408,9 @@ public sealed class ImapSmtpMailService
     /// <summary>未读封数（IMAP SEARCH UNSEEN），供角标轮询。</summary>
     public async Task<int> CountUnreadAsync(CancellationToken ct = default)
     {
-        EnsureConfigured();
-        using var client = await ConnectImapAsync(ct).ConfigureAwait(false);
+        var config = _cfg;
+        EnsureConfigured(config);
+        using var client = await ConnectImapAsync(config, ct).ConfigureAwait(false);
         var inbox = client.Inbox;
         await inbox.OpenAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
         var unseen = await inbox.SearchAsync(SearchQuery.NotSeen, ct).ConfigureAwait(false);
@@ -339,37 +418,68 @@ public sealed class ImapSmtpMailService
         return unseen.Count;
     }
 
-    public async Task TestAsync(CancellationToken ct = default)
+    public Task TestAsync(CancellationToken ct = default) => TestAsync(_cfg, ct);
+
+    public async Task TestAsync(MailAccountConfig config, CancellationToken ct = default)
     {
-        EnsureConfigured();
-        using var imap = await ConnectImapAsync(ct).ConfigureAwait(false);
+        EnsureConfigured(config);
+        using var imap = await ConnectImapAsync(config, ct).ConfigureAwait(false);
         await imap.DisconnectAsync(true, ct).ConfigureAwait(false);
 
         using var smtp = new SmtpClient();
-        smtp.ServerCertificateValidationCallback = (_, _, _, _) => true;
-        var secure = _cfg.SmtpSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
-        if (_cfg.SmtpPort == 587) secure = SecureSocketOptions.StartTls;
-        await smtp.ConnectAsync(_cfg.SmtpHost.Trim(), _cfg.SmtpPort, secure, ct).ConfigureAwait(false);
-        await smtp.AuthenticateAsync(_cfg.Email.Trim(), _cfg.GetPassword(), ct).ConfigureAwait(false);
+        await ConnectSmtpAsync(smtp, config, ct).ConfigureAwait(false);
         await smtp.DisconnectAsync(true, ct).ConfigureAwait(false);
     }
 
-    private async Task<ImapClient> ConnectImapAsync(CancellationToken ct)
+    private static async Task<ImapClient> ConnectImapAsync(MailAccountConfig config, CancellationToken ct)
     {
         var client = new ImapClient();
-        client.ServerCertificateValidationCallback = (_, _, _, _) => true;
-        var secure = _cfg.ImapSsl ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTlsWhenAvailable;
-        if (_cfg.ImapPort == 143) secure = SecureSocketOptions.StartTlsWhenAvailable;
-        await client.ConnectAsync(_cfg.ImapHost.Trim(), _cfg.ImapPort, secure, ct).ConfigureAwait(false);
-        await client.AuthenticateAsync(_cfg.Email.Trim(), _cfg.GetPassword(), ct).ConfigureAwait(false);
-        return client;
+        try
+        {
+            var implicitTls = config.ImapPort != 143 && config.ImapSsl;
+            await ConnectAndAuthenticateAsync(client, config, "IMAP", config.ImapHost,
+                config.ImapPort, implicitTls, ct).ConfigureAwait(false);
+            return client;
+        }
+        catch
+        {
+            client.Dispose();
+            throw;
+        }
     }
 
-    private void EnsureConfigured()
+    private static Task ConnectSmtpAsync(SmtpClient client, MailAccountConfig config, CancellationToken ct)
     {
-        if (!_cfg.IsConfigured)
+        var implicitTls = config.SmtpPort != 587 && config.SmtpSsl;
+        return ConnectAndAuthenticateAsync(client, config, "SMTP", config.SmtpHost,
+            config.SmtpPort, implicitTls, ct);
+    }
+
+    private static async Task ConnectAndAuthenticateAsync(MailService client, MailAccountConfig config,
+        string protocol, string host, int port, bool implicitTls, CancellationToken ct)
+    {
+        var secure = implicitTls ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls;
+        try
+        {
+            await client.ConnectAsync(host.Trim(), port, secure, ct).ConfigureAwait(false);
+        }
+        catch (NotSupportedException ex) when (secure == SecureSocketOptions.StartTls)
+        {
+            throw new InvalidOperationException($"{protocol} {host}:{port} 不支持必需的 STARTTLS。请检查服务器和端口。", ex);
+        }
+        catch (SslHandshakeException ex)
+        {
+            throw new InvalidOperationException($"{protocol} {host}:{port} 的 TLS 握手失败。请检查端口及服务器证书是否受信任、有效且匹配主机名。", ex);
+        }
+
+        await client.AuthenticateAsync(config.Email.Trim(), config.GetPassword(), ct).ConfigureAwait(false);
+    }
+
+    private static void EnsureConfigured(MailAccountConfig config)
+    {
+        if (!config.IsConfigured)
             throw new InvalidOperationException("请先配置邮箱账号（川大默认为 mail.scu.edu.cn）。");
-        if (string.IsNullOrEmpty(_cfg.GetPassword()))
+        if (string.IsNullOrEmpty(config.GetPassword()))
             throw new InvalidOperationException("邮箱密码无效，请重新在设置里填写。");
     }
 
@@ -387,44 +497,57 @@ public sealed class ImapSmtpMailService
         return mb.Address ?? "";
     }
 
-    /// <summary>把 cid: 内嵌图写成 data URI，WebView2 才能显示 Logo 等。</summary>
+    // 先按 Html 中实际引用的 Content-ID 查图，避免解码无关附件。
+    private static readonly Regex InlineImageReference = new(
+        """(?<![\w-])cid:([^\s"'<>),;]+)""", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     private static string InlineCidImages(MimeMessage msg, string html)
     {
-        const int maxBytes = 2 * 1024 * 1024;
+        static string NormalizeId(string id) => Uri.UnescapeDataString(System.Net.WebUtility.HtmlDecode(id))
+            .Trim().Trim('<', '>').Trim();
+
+        var matches = InlineImageReference.Matches(html);
+        if (matches.Count == 0)
+            return html;
+
+        var referencedIds = matches.Select(match => NormalizeId(match.Groups[1].Value))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var images = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        const int maxImageBytes = 8 * 1024 * 1024;
+        const int maxTotalBytes = 24 * 1024 * 1024;
+        var usedBytes = 0;
         foreach (var part in msg.BodyParts.OfType<MimePart>())
         {
-            var rawId = part.ContentId;
-            if (string.IsNullOrWhiteSpace(rawId) || part.Content == null) continue;
-            var id = rawId.Trim().Trim('<', '>').Trim();
-            if (id.Length == 0) continue;
+            if (part.ContentId is not { Length: > 0 } contentId || part.Content == null)
+                continue;
+            var id = NormalizeId(contentId);
+            if (!referencedIds.Contains(id) || images.ContainsKey(id))
+                continue;
+
+            var mime = part.ContentType.MimeType;
+            if (mime.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+                mime = GuessImageMime(part.FileName) ?? mime;
+            else if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                continue;
 
             try
             {
-                using var ms = new MemoryStream();
-                part.Content.DecodeTo(ms);
-                if (ms.Length == 0 || ms.Length > maxBytes) continue;
-                var mime = string.IsNullOrWhiteSpace(part.ContentType?.MimeType)
-                    ? "application/octet-stream"
-                    : part.ContentType.MimeType;
-                if (!mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
-                    && !mime.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+                using var image = new MemoryStream();
+                part.Content.DecodeTo(image);
+                if (image.Length == 0 || image.Length > maxImageBytes || usedBytes + image.Length > maxTotalBytes)
                     continue;
-                if (mime.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
-                    mime = GuessImageMime(part.FileName) ?? mime;
 
-                var dataUri = $"data:{mime};base64,{Convert.ToBase64String(ms.ToArray())}";
-                html = Regex.Replace(
-                    html,
-                    Regex.Escape("cid:" + id),
-                    dataUri,
-                    RegexOptions.IgnoreCase);
+                usedBytes += (int)image.Length;
+                images[id] = $"data:{mime};base64,{Convert.ToBase64String(image.GetBuffer(), 0, (int)image.Length)}";
+                if (images.Count == referencedIds.Count)
+                    break;
             }
-            catch
-            {
-                /* 单张图失败不影响整封 */
-            }
+            catch (IOException) { /* 单张图损坏时仍可阅读正文。 */ }
+            catch (FormatException) { /* 单张图损坏时仍可阅读正文。 */ }
         }
-        return html;
+
+        return InlineImageReference.Replace(html, match =>
+            images.GetValueOrDefault(NormalizeId(match.Groups[1].Value)) ?? match.Value);
     }
 
     private static string? GuessImageMime(string? fileName)

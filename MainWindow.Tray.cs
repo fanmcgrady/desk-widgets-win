@@ -324,9 +324,13 @@ public partial class MainWindow
 
     private void Quit()
     {
-        FlushNoteSave();
+        if (!FlushNoteSave())
+        {
+            ExpandFromTray();
+            return;
+        }
         UnregisterWakeHotkey();
-        _noteWatcher?.Dispose();
+        DetachNoteWatcher();
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _edgeTimer.Stop();

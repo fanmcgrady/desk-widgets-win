@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.IO;
 
 namespace DesktopBox.Services;
@@ -12,151 +11,208 @@ internal sealed class DesktopAutoSortService : IDisposable
     private readonly AppConfig _config;
     private readonly string _desktop;
     private readonly string _fenceRoot;
-    private readonly ConcurrentDictionary<string, byte> _pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _gate = new();
+    private readonly HashSet<string> _pending = new(StringComparer.OrdinalIgnoreCase);
+    private CancellationTokenSource? _watchSession;
+    private long _flushAfter;
+    private bool _processing;
     private FileSystemWatcher? _watcher;
     private System.Threading.Timer? _debounceTimer;
-    private bool _runtimeEnabled;
     private bool _disposed;
 
     public DesktopAutoSortService(AppConfig config)
     {
         _config = config;
-        _runtimeEnabled = config.AutoSort?.Enabled ?? false;
         _desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
         _fenceRoot = Path.GetFullPath(AppConfig.DefaultRoot);
     }
 
-    public bool IsEnabled => !_disposed && _runtimeEnabled && (_config.AutoSort?.Enabled ?? false);
+    public bool IsEnabled
+    {
+        get
+        {
+            lock (_gate)
+                return _watcher != null;
+        }
+    }
 
-    /// <summary>仅在启用时创建监视；已在监视则幂等。</summary>
     public void Start()
     {
-        if (_disposed)
-            return;
-
-        _runtimeEnabled = _config.AutoSort?.Enabled ?? false;
-        if (!IsEnabled)
+        lock (_gate)
         {
-            StopWatcher();
-            Log("auto-sort idle (disabled, no watcher)");
-            return;
+            if (_disposed || _watcher != null || _config.AutoSort?.Enabled != true)
+                return;
+
+            Directory.CreateDirectory(_desktop);
+            var watcher = new FileSystemWatcher(_desktop)
+            {
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
+                IncludeSubdirectories = false,
+            };
+            watcher.Created += OnCreated;
+            watcher.Renamed += OnRenamed;
+            _debounceTimer ??= new System.Threading.Timer(_ => FlushPending());
+            _watchSession = new CancellationTokenSource();
+            _watcher = watcher;
+            try { watcher.EnableRaisingEvents = true; }
+            catch
+            {
+                StopWatcher();
+                throw;
+            }
         }
 
-        if (_watcher is not null)
-            return;
-
-        Directory.CreateDirectory(_desktop);
-        _watcher = new FileSystemWatcher(_desktop)
-        {
-            // 只看创建/改名，去掉 LastWrite/Size，避免下载写入时反复触发
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName,
-            IncludeSubdirectories = false,
-            EnableRaisingEvents = true
-        };
-        _watcher.Created += OnCreated;
-        _watcher.Renamed += OnRenamed;
-
-        _debounceTimer ??= new System.Threading.Timer(_ => FlushPending(), null, Timeout.Infinite, Timeout.Infinite);
         Log("auto-sort started");
     }
 
     public void SetRuntimeEnabled(bool enabled)
     {
-        if (_disposed)
-            return;
-
-        if (_config.AutoSort is null)
-            _config.AutoSort = new AutoSortConfig();
-        _config.AutoSort.Enabled = enabled;
-        _config.Save();
-        _runtimeEnabled = enabled;
-
-        if (enabled)
+        lock (_gate)
         {
-            Start();
-            Log("auto-sort enabled");
-        }
-        else
-        {
-            StopWatcher();
-            Log("auto-sort paused (watcher removed)");
+            if (_disposed)
+                return;
+
+            _config.AutoSort ??= new AutoSortConfig();
+            var previouslyEnabled = _config.AutoSort.Enabled;
+            _config.AutoSort.Enabled = enabled;
+            try { _config.Save(); }
+            catch
+            {
+                _config.AutoSort.Enabled = previouslyEnabled;
+                throw;
+            }
+
+            if (enabled)
+                Start();
+            else
+                StopWatcher();
         }
     }
 
+    // 调用方持有 _gate。旧监视器的回调不能进入新会话。
     private void StopWatcher()
     {
         _pending.Clear();
         _debounceTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        _watchSession?.Cancel();
+        _watchSession?.Dispose();
+        _watchSession = null;
 
-        if (_watcher is not null)
+        var watcher = _watcher;
+        _watcher = null;
+        if (watcher != null)
         {
-            _watcher.EnableRaisingEvents = false;
-            _watcher.Created -= OnCreated;
-            _watcher.Renamed -= OnRenamed;
-            _watcher.Dispose();
-            _watcher = null;
+            watcher.Created -= OnCreated;
+            watcher.Renamed -= OnRenamed;
+            watcher.Dispose();
         }
     }
 
-    private void OnCreated(object sender, FileSystemEventArgs e) => Queue(e.FullPath);
+    private void OnCreated(object sender, FileSystemEventArgs e) => Queue(sender, e.FullPath);
 
-    private void OnRenamed(object sender, RenamedEventArgs e) => Queue(e.FullPath);
+    private void OnRenamed(object sender, RenamedEventArgs e) => Queue(sender, e.FullPath);
 
-    private void Queue(string? path)
+    private void Queue(object sender, string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || !IsEnabled)
-            return;
+        lock (_gate)
+        {
+            if (!ReferenceEquals(sender, _watcher)) return;
 
-        _pending[path] = 0;
-        _debounceTimer?.Change(TimeSpan.FromMilliseconds(500), Timeout.InfiniteTimeSpan);
+            _pending.Add(path);
+            _flushAfter = Environment.TickCount64 + 500;
+            if (!_processing)
+                ScheduleFlush();
+        }
+    }
+
+    private void ScheduleFlush()
+    {
+        if (_pending.Count > 0)
+            _debounceTimer?.Change((int)Math.Max(0, _flushAfter - Environment.TickCount64), Timeout.Infinite);
     }
 
     private void FlushPending()
     {
-        if (!IsEnabled || _disposed)
-            return;
-
-        var paths = _pending.Keys.ToArray();
-        _pending.Clear();
-
-        foreach (var path in paths)
-            TryMoveWithRetry(path);
-    }
-
-    private void TryMoveWithRetry(string path)
-    {
-        for (var attempt = 0; attempt < 8; attempt++)
+        string[] paths;
+        CancellationToken token;
+        lock (_gate)
         {
-            try
+            if (_processing || _watchSession == null || _pending.Count == 0)
+                return;
+
+            if (Environment.TickCount64 < _flushAfter)
             {
-                if (TryMoveOnce(path))
-                    return;
-            }
-            catch (IOException)
-            {
-                // 下载未完成等
-            }
-            catch (UnauthorizedAccessException)
-            {
-                // ignore retry
-            }
-            catch (Exception ex)
-            {
-                Log($"move fail {path}: {ex.Message}");
+                ScheduleFlush();
                 return;
             }
 
-            Thread.Sleep(400 + attempt * 200);
+            _processing = true;
+            token = _watchSession.Token;
+            paths = _pending.ToArray();
+            _pending.Clear();
         }
 
-        Log($"give up (locked?): {path}");
+        _ = ProcessPendingAsync(paths, token);
     }
 
-    private bool TryMoveOnce(string path)
+    private async Task ProcessPendingAsync(string[] paths, CancellationToken token)
     {
-        if (!IsEnabled)
-            return true;
+        try
+        {
+            for (var attempt = 0; attempt < 8 && paths.Length > 0; attempt++)
+            {
+                var retry = new List<string>();
+                foreach (var path in paths)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!TryMoveOnce(path, token))
+                        retry.Add(path);
+                }
 
+                paths = retry.ToArray();
+                if (paths.Length > 0 && attempt < 7)
+                    await Task.Delay(400 + attempt * 200, token).ConfigureAwait(false);
+            }
+
+            foreach (var path in paths)
+                Log($"give up (locked?): {path}");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _processing = false;
+                ScheduleFlush();
+            }
+        }
+    }
+
+    private bool TryMoveOnce(string path, CancellationToken token)
+    {
+        try
+        {
+            return MoveIfReady(path, token);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            Log($"move fail {path}: {ex.Message}");
+            return true;
+        }
+    }
+
+    private bool MoveIfReady(string path, CancellationToken token)
+    {
         if (!File.Exists(path) && !Directory.Exists(path))
             return true; // 已消失
 
@@ -168,6 +224,7 @@ internal sealed class DesktopAutoSortService : IDisposable
             return false;
 
         var targetRoot = ResolveTargetFolder();
+        token.ThrowIfCancellationRequested();
         Directory.CreateDirectory(targetRoot);
 
         var name = Path.GetFileName(full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
@@ -175,6 +232,7 @@ internal sealed class DesktopAutoSortService : IDisposable
             return true;
 
         var dest = UniquePath(Path.Combine(targetRoot, name));
+        token.ThrowIfCancellationRequested();
         if (Directory.Exists(full))
             Directory.Move(full, dest);
         else
@@ -282,11 +340,14 @@ internal sealed class DesktopAutoSortService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
-        _disposed = true;
-        StopWatcher();
-        _debounceTimer?.Dispose();
-        _debounceTimer = null;
+        lock (_gate)
+        {
+            if (_disposed) return;
+
+            _disposed = true;
+            StopWatcher();
+            _debounceTimer?.Dispose();
+            _debounceTimer = null;
+        }
     }
 }

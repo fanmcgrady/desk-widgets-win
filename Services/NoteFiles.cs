@@ -31,46 +31,44 @@ public sealed class NoteFiles
 
     private string LegacyIdTxtPathFor(string noteId) => Path.Combine(_dir, noteId + ".txt");
 
-    private void MigrateLegacyPaths(string noteId)
+    // null 表示文件不存在，空字符串表示用户保存了空文件。其余读取错误交给调用方。
+    public string? Read(string noteId)
     {
         var path = PathFor(noteId);
-        if (File.Exists(path)) return;
+        var body = ReadIfPresent(path);
+        if (body != null)
+            return body;
 
-        // main.txt → 笔记.txt
-        if (string.Equals(noteId, "main", StringComparison.Ordinal))
+        var legacy = string.Equals(noteId, "main", StringComparison.Ordinal) ? LegacyIdTxtPathFor(noteId) : null;
+        if (legacy != null)
+            body = ReadIfPresent(legacy);
+        if (body == null)
         {
-            var oldTxt = LegacyIdTxtPathFor(noteId);
-            if (File.Exists(oldTxt))
-            {
-                try { File.Move(oldTxt, path); return; }
-                catch { /* fall through */ }
-            }
+            legacy = LegacyMarkdownPathFor(noteId);
+            body = ReadIfPresent(legacy);
         }
 
-        var legacyMd = LegacyMarkdownPathFor(noteId);
-        if (!File.Exists(legacyMd)) return;
-        try
-        {
-            var text = File.ReadAllText(legacyMd, Encoding.UTF8);
-            File.WriteAllText(path, text, new UTF8Encoding(false));
-            File.Delete(legacyMd);
-        }
-        catch { /* ignore */ }
+        if (body == null)
+            return null;
+
+        try { WriteAtomically(path, body, overwrite: false); }
+        catch (IOException) when (File.Exists(path)) { return ReadIfPresent(path); }
+
+        try { File.Delete(legacy!); }
+        catch (IOException) { /* The migrated copy is already saved. */ }
+        catch (UnauthorizedAccessException) { /* The migrated copy is already saved. */ }
+        return body;
     }
 
-    public string Read(string noteId)
+    private static string? ReadIfPresent(string path)
     {
-        MigrateLegacyPaths(noteId);
-        var path = PathFor(noteId);
-        if (!File.Exists(path)) return "";
         try { return File.ReadAllText(path, Encoding.UTF8); }
-        catch { return ""; }
+        catch (FileNotFoundException) { return null; }
     }
 
     public void Write(string noteId, string body)
     {
-        MigrateLegacyPaths(noteId);
-        File.WriteAllText(PathFor(noteId), body ?? "", new UTF8Encoding(false));
+        WriteAtomically(PathFor(noteId), body ?? "", overwrite: true);
         try
         {
             var legacy = LegacyMarkdownPathFor(noteId);
@@ -88,6 +86,27 @@ public sealed class NoteFiles
                     File.Delete(oldTxt);
             }
             catch { /* ignore */ }
+        }
+    }
+
+    private static void WriteAtomically(string path, string body, bool overwrite)
+    {
+        var tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                using (var writer = new StreamWriter(stream, new UTF8Encoding(false), leaveOpen: true))
+                    writer.Write(body);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(tempPath, path, overwrite);
+        }
+        finally
+        {
+            try { File.Delete(tempPath); }
+            catch (IOException) { /* Preserve the original save error. */ }
+            catch (UnauthorizedAccessException) { /* Preserve the original save error. */ }
         }
     }
 
@@ -115,7 +134,7 @@ public sealed class NoteFiles
 
     public void OpenInNotepad(string noteId, string? seedBody = null)
     {
-        if (seedBody != null || !File.Exists(PathFor(noteId)))
+        if (seedBody != null || Read(noteId) == null)
             Write(noteId, seedBody ?? "");
         Process.Start(new ProcessStartInfo
         {
@@ -131,7 +150,6 @@ public sealed class NoteFiles
         {
             Filter = Path.GetFileName(PathFor(noteId)),
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
-            EnableRaisingEvents = true,
         };
         void Handler(object _, FileSystemEventArgs __)
         {
@@ -139,7 +157,8 @@ public sealed class NoteFiles
         }
         watcher.Changed += Handler;
         watcher.Created += Handler;
-        watcher.Renamed += (_, __) => Handler(_, null!);
+        watcher.Renamed += Handler;
+        watcher.EnableRaisingEvents = true;
         return watcher;
     }
 

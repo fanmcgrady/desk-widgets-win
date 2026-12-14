@@ -44,13 +44,17 @@ public partial class MainWindow
 
     private void UpdateTodoSectionHeader()
     {
-        if (_filterByDay && _selected.Date == DateTime.Today)
-            TodoSectionTitle.Text = "今日待办";
-        else if (_filterByDay)
-            TodoSectionTitle.Text = $"{_selected:MM-dd} 待办";
-        else
-            TodoSectionTitle.Text = "全部待办";
-        TodoSectionTitle.ToolTip = _filterByDay ? "点击查看全部待办" : null;
+        var isToday = _selected.Date == DateTime.Today;
+        TodoTodayFilter.IsChecked = _filterByDay && isToday;
+        TodoAllFilter.IsChecked = !_filterByDay;
+        TodoSectionTitle.Text = !_filterByDay ? "全部待办" : isToday
+            ? $"今天 {_selected:M月d日}" : $"{_selected:M月d日} 待办";
+    }
+
+    private void ShowDone_Click(object sender, RoutedEventArgs e)
+    {
+        _showDone = ShowDoneCheck.IsChecked == true;
+        ReloadTodos();
     }
 
     private void BtnAddTodo_Click(object sender, RoutedEventArgs e) => CommitTodoInput();
@@ -80,19 +84,10 @@ public partial class MainWindow
         TodoList.Children.Clear();
         UpdateTodoSectionHeader();
         var day = _selected.ToString("yyyy-MM-dd");
-        var items = _store.ListTodos(true)
-            .Where(t =>
-            {
-                if (_filterByDay) return t.DueDate == day;
-                return true;
-            })
-            .Where(t => _showDone || !t.Done)
-            .ToList();
-
-        // 进度：当天（或全部）已完成/总数
         var scope = _store.ListTodos(true).Where(t => !_filterByDay || t.DueDate == day).ToList();
-        int done = scope.Count(t => t.Done);
-        TodoProgress.Text = scope.Count == 0 ? "" : $"{done}/{scope.Count}";
+        var items = _showDone ? scope : scope.Where(t => !t.Done).ToList();
+        var done = scope.Count(t => t.Done);
+        TodoProgress.Text = $"{scope.Count} 项 · 已完成 {done}";
 
         if (items.Count == 0)
         {
@@ -104,7 +99,7 @@ public partial class MainWindow
                 {
                     new TextBlock
                     {
-                        Text = _filterByDay ? "这天还没有任务" : "暂无任务，在下方添加",
+                        Text = scope.Count > 0 ? "待办均已完成，可勾选显示" : _filterByDay ? "这天还没有任务" : "暂无任务，在下方添加",
                         Foreground = (MediaBrush)FindResource("Muted"),
                         FontSize = 12.5,
                         HorizontalAlignment = WpfHorizontalAlignment.Center,
@@ -617,25 +612,20 @@ public partial class MainWindow
 
     private void OpenTodoInNotes(string todoId)
     {
-        FlushNoteSave();
+        if (!FlushNoteSave()) return;
         var todo = _store.GetTodo(todoId);
         if (todo == null) return;
 
         _editingTodoId = todoId;
-        _activeNoteId = null;
         _tab = TabMode.Note;
         StyleTabs();
         UpdateNoteChrome();
 
         DetachNoteWatcher();
-        _noteLoading = true;
-        NoteEdit.Text = NoteFiles.JoinTitleBody(todo.Title, todo.Body);
-        _noteLoading = false;
+        SetNoteText(NoteFiles.JoinTitleBody(todo.Title, todo.Body));
+        SetNoteStatus(null);
         NoteEdit.Focus();
-        NoteEdit.CaretIndex = NoteEdit.Text?.Length ?? 0;
-
-        // 仅落盘，不监视；点「记事本」时再监视
-        _notes.Write(TodoEditFileId(todoId), NoteEdit.Text ?? "");
+        NoteEdit.CaretIndex = NoteEdit.Text.Length;
     }
 
     private static string TodoEditFileId(string todoId) => "todoedit_" + todoId;

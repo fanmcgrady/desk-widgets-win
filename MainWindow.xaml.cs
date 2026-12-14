@@ -82,6 +82,8 @@ public partial class MainWindow : Window
     private bool _mailHtmlHooksBound;
     private int _mailUnread;
     private List<MailMessageSummary> _mailCache = new();
+    private MailInboxIdentity? _mailCacheInbox;
+    private readonly Dictionary<MailAccountIdentity, (string To, string Subject, string Body)> _mailDrafts = new();
     private DateTime _mailCacheAtUtc = DateTime.MinValue;
     private static readonly TimeSpan MailCacheTtl = TimeSpan.FromMinutes(3);
     private readonly DispatcherTimer _edgeTimer;
@@ -182,10 +184,11 @@ public partial class MainWindow : Window
     /// <summary>行内编辑等：Esc 先取消编辑。</summary>
     private Action? _inlineEscCancel;
     private bool _syncing;
-    private string? _activeNoteId;
     private string? _editingTodoId; // 从待办「编辑」进入时，笔记区改的是这条待办
     private bool _noteLoading;
-    private bool _noteWriting;
+    private bool _noteDirty;
+    private bool _noteFilePending;
+    private string? _noteWatchedFileId;
     /// <summary>笔记页是否用宽栏（560）；其它页签不受影响。</summary>
     private bool _noteWide;
     private DispatcherTimer? _noteSaveTimer;
@@ -245,12 +248,10 @@ public partial class MainWindow : Window
         SetupTray();
         StyleTabs();
         UpdatePinButton();
-        PaintShowDoneBox();
         RebuildCalendar();
         UpdateDueHint();
         UpdateTodoPlaceholder();
         UpdateSyncHint();
-        EnsureActiveNote();
         ReloadNoteList();
         LoadActiveNote();
         UpdateNoteChrome();

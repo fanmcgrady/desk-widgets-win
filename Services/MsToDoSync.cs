@@ -12,6 +12,7 @@ namespace DeskWidgets.Services;
 
 public sealed class MsToDoSync
 {
+    private const string LinkedResourceApp = "DeskWidgets";
     private static readonly string[] Scopes = ["Tasks.ReadWrite", "User.Read"];
     private static readonly HttpClient Http = new();
 
@@ -160,55 +161,44 @@ public sealed class MsToDoSync
         var listId = await EnsureListAsync(token, ct).ConfigureAwait(false);
         var remote = await ListTasksAsync(token, listId, ct).ConfigureAwait(false);
         var remoteById = remote.ToDictionary(t => t.Id, StringComparer.Ordinal);
+        var localTodos = _store.ListTodosForSync();
+        var remoteByLocalId = await FindRecoverableTasksAsync(token, listId, localTodos, remoteById, ct)
+            .ConfigureAwait(false);
         // 本轮已推送的远端 id：拉取阶段跳过，避免创建/补丁返回的旧快照盖掉勾选
         var pushedGraphIds = new HashSet<string>(StringComparer.Ordinal);
 
         // 先推本地，再拉远端：勾选完成不会被「旧的未完成远端」盖回来
-        foreach (var local in _store.ListTodosForSync())
+        foreach (var local in localTodos)
         {
             ct.ThrowIfCancellationRequested();
             if (local.Deleted)
             {
+                // 上次可能已创建云端任务，但在保存绑定前中断。
+                var graphIds = remoteByLocalId[local.Id].Select(task => task.Id).ToHashSet(StringComparer.Ordinal);
                 if (!string.IsNullOrEmpty(local.GraphId))
+                    graphIds.Add(local.GraphId);
+                foreach (var graphId in graphIds)
                 {
-                    await DeleteTaskAsync(token, listId, local.GraphId!, ct).ConfigureAwait(false);
-                    _store.HardDeleteTodo(local.Id);
+                    await DeleteTaskAsync(token, listId, graphId, ct).ConfigureAwait(false);
+                    remoteById.Remove(graphId);
                 }
-                else
-                {
-                    _store.HardDeleteTodo(local.Id);
-                }
+
+                _store.HardDeleteTodo(local.Id);
                 continue;
             }
 
             if (string.IsNullOrEmpty(local.GraphId))
             {
-                // 创建前再读一次：勾选与同步重叠时带上最新完成状态
-                var fresh = _store.FindById(local.Id) ?? local;
-                if (fresh.Deleted) continue;
+                var fresh = _store.FindById(local.Id);
+                if (fresh == null || fresh.Deleted) continue;
 
-                // 远端已有同标题孤儿（上次创建后未绑上）：复用，避免重复插入
-                var orphan = FindUnboundRemote(remoteById, fresh.Title);
-                if (orphan != null)
-                {
-                    _store.BindGraph(local.Id, orphan.Id, ToUnixMs(orphan.LastModifiedDateTime));
-                    var remoteDone = IsCompleted(orphan);
-                    if (fresh.Done != remoteDone || fresh.UpdatedAt > ToUnixMs(orphan.LastModifiedDateTime))
-                    {
-                        var updated = await PatchTaskAsync(token, listId, orphan.Id, fresh, ct)
-                            .ConfigureAwait(false);
-                        _store.BindGraph(local.Id, orphan.Id, ToUnixMs(updated.LastModifiedDateTime));
-                        remoteById[orphan.Id] = updated;
-                    }
-                    pushedGraphIds.Add(orphan.Id);
-                    continue;
-                }
-
-                var created = await CreateTaskAsync(token, listId, fresh, ct).ConfigureAwait(false);
-                var gm = ToUnixMs(created.LastModifiedDateTime);
-                _store.BindGraph(local.Id, created.Id, gm);
-                remoteById[created.Id] = created;
-                pushedGraphIds.Add(created.Id);
+                var recovered = remoteByLocalId[fresh.Id].FirstOrDefault();
+                var task = recovered == null
+                    ? await CreateTaskAsync(token, listId, fresh, ct).ConfigureAwait(false)
+                    : await PatchTaskAsync(token, listId, recovered.Id, fresh, ct).ConfigureAwait(false);
+                _store.BindGraph(fresh.Id, task.Id, ToUnixMs(task.LastModifiedDateTime), fresh.UpdatedAt);
+                remoteById[task.Id] = task;
+                pushedGraphIds.Add(task.Id);
                 continue;
             }
 
@@ -217,16 +207,19 @@ public sealed class MsToDoSync
                 // 远端列表里没有：只软删标记，不 HardDelete，避免分页/瞬时失败误清本地
                 if (local.UpdatedAt > local.GraphModifiedMs)
                 {
-                    var fresh = _store.FindById(local.Id) ?? local;
-                    if (fresh.Deleted) continue;
-                    var created = await CreateTaskAsync(token, listId, fresh, ct).ConfigureAwait(false);
-                    _store.BindGraph(local.Id, created.Id, ToUnixMs(created.LastModifiedDateTime));
+                    var fresh = _store.FindById(local.Id);
+                    if (fresh == null || fresh.Deleted) continue;
+                    var recovered = remoteByLocalId[fresh.Id].FirstOrDefault();
+                    var created = recovered == null
+                        ? await CreateTaskAsync(token, listId, fresh, ct).ConfigureAwait(false)
+                        : await PatchTaskAsync(token, listId, recovered.Id, fresh, ct).ConfigureAwait(false);
+                    _store.BindGraph(local.Id, created.Id, ToUnixMs(created.LastModifiedDateTime), fresh.UpdatedAt);
                     remoteById[created.Id] = created;
                     pushedGraphIds.Add(created.Id);
                 }
                 else if (!local.Deleted)
                 {
-                    _store.DeleteTodo(local.Id);
+                    _store.DeleteTodo(local.Id, local.UpdatedAt);
                 }
                 continue;
             }
@@ -236,12 +229,12 @@ public sealed class MsToDoSync
             var remoteMs = ToUnixMs(remoteTask.LastModifiedDateTime);
             var remoteIsDone = IsCompleted(remoteTask);
             // 本地更新；或本地已完成而远端还没完成（勾选优先推上去）
-            var needPush = latest.UpdatedAt > remoteMs
+            var needPush = (latest.UpdatedAt > latest.GraphModifiedMs && latest.UpdatedAt > remoteMs)
                            || (latest.Done && !remoteIsDone);
             if (needPush)
             {
                 var updated = await PatchTaskAsync(token, listId, local.GraphId!, latest, ct).ConfigureAwait(false);
-                _store.BindGraph(local.Id, local.GraphId!, ToUnixMs(updated.LastModifiedDateTime));
+                _store.BindGraph(local.Id, local.GraphId!, ToUnixMs(updated.LastModifiedDateTime), latest.UpdatedAt);
                 remoteById[local.GraphId!] = updated;
                 pushedGraphIds.Add(local.GraphId!);
             }
@@ -260,26 +253,6 @@ public sealed class MsToDoSync
             var local = _store.FindByGraphId(rt.Id);
             if (local == null)
             {
-                // 同标题未绑定本地项：绑上，勿再插一条「未完成」分身
-                var unbound = _store.FindUnboundByTitle(rt.Title);
-                if (unbound != null)
-                {
-                    _store.BindGraph(unbound.Id, rt.Id, gm);
-                    local = _store.FindById(unbound.Id) ?? unbound;
-                    if (local.Done && !done)
-                    {
-                        // 本地已完成、远端未完成：下一轮推送会补；此处绝不能盖回
-                        continue;
-                    }
-                    if (gm > local.UpdatedAt)
-                        _store.ApplyFromGraph(local.Id, rt.Title, body, done, due, gm, rt.Id);
-                    continue;
-                }
-
-                // 已有同标题本地项（已绑定其它 graph）：远端重复，不插分身
-                if (_store.FindActiveByTitle(rt.Title) != null)
-                    continue;
-
                 _store.InsertFromGraph(rt.Title, body, done, due, rt.Id, gm);
                 continue;
             }
@@ -298,7 +271,7 @@ public sealed class MsToDoSync
                     _store.TouchTodo(local.Id);
                     continue;
                 }
-                _store.ApplyFromGraph(local.Id, rt.Title, body, done, due, gm, rt.Id);
+                _store.ApplyFromGraph(local.Id, rt.Title, body, done, due, gm, rt.Id, local.UpdatedAt);
             }
         }
 
@@ -358,6 +331,55 @@ public sealed class MsToDoSync
         return _cfg.ListId;
     }
 
+    private async Task<ILookup<string, GraphTask>> FindRecoverableTasksAsync(string token, string listId,
+        IReadOnlyList<TodoItem> localTodos, Dictionary<string, GraphTask> remoteById, CancellationToken ct)
+    {
+        var pending = localTodos.Where(local => string.IsNullOrEmpty(local.GraphId) ||
+            (!local.Deleted && local.UpdatedAt > local.GraphModifiedMs && !remoteById.ContainsKey(local.GraphId)))
+            .Select(local => local.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
+        var recovered = new List<(string LocalId, GraphTask Task)>();
+        if (pending.Count > 0)
+        {
+            foreach (var remote in remoteById.Values)
+            {
+                if (_store.FindByGraphId(remote.Id) != null) continue;
+
+                string? url = $"https://graph.microsoft.com/v1.0/me/todo/lists/{listId}/tasks/{remote.Id}/linkedResources";
+                while (url != null)
+                {
+                    var json = await GetJsonAsync(token, url, ct).ConfigureAwait(false);
+                    if (!json.TryGetProperty("value", out var links) || links.ValueKind != JsonValueKind.Array)
+                        throw new InvalidOperationException("Microsoft To Do 返回的任务关联信息不完整。");
+
+                    var localId = ReadLocalId(links);
+                    if (localId != null && pending.Contains(localId))
+                    {
+                        recovered.Add((localId, remote));
+                        break;
+                    }
+
+                    url = json.TryGetProperty("@odata.nextLink", out var next) ? next.GetString() : null;
+                }
+            }
+        }
+
+        return recovered.ToLookup(item => item.LocalId, item => item.Task, StringComparer.Ordinal);
+    }
+
+    private static string? ReadLocalId(JsonElement links)
+    {
+        foreach (var link in links.EnumerateArray())
+        {
+            if (link.TryGetProperty("applicationName", out var app) && app.GetString() == LinkedResourceApp &&
+                link.TryGetProperty("externalId", out var id))
+                return id.GetString();
+        }
+
+        return null;
+    }
+
     private async Task<List<GraphTask>> ListTasksAsync(string token, string listId, CancellationToken ct)
     {
         var list = new List<GraphTask>();
@@ -366,11 +388,12 @@ public sealed class MsToDoSync
         while (url != null)
         {
             var json = await GetJsonAsync(token, url, ct).ConfigureAwait(false);
-            if (json.TryGetProperty("value", out var arr))
-            {
-                foreach (var item in arr.EnumerateArray())
-                    list.Add(GraphTask.Parse(item));
-            }
+            if (!json.TryGetProperty("value", out var arr) || arr.ValueKind != JsonValueKind.Array)
+                throw new InvalidOperationException("Microsoft To Do 返回的任务列表不完整。");
+
+            foreach (var item in arr.EnumerateArray())
+                list.Add(GraphTask.Parse(item));
+
             url = json.TryGetProperty("@odata.nextLink", out var next)
                 ? next.GetString()
                 : null;
@@ -380,7 +403,7 @@ public sealed class MsToDoSync
 
     private async Task<GraphTask> CreateTaskAsync(string token, string listId, TodoItem local, CancellationToken ct)
     {
-        var body = BuildTaskJson(local);
+        var body = BuildTaskJson(local, includeLocalId: true);
         var json = await PostJsonAsync(
                 token,
                 $"https://graph.microsoft.com/v1.0/me/todo/lists/{listId}/tasks",
@@ -413,13 +436,23 @@ public sealed class MsToDoSync
         resp.EnsureSuccessStatusCode();
     }
 
-    private static string BuildTaskJson(TodoItem local)
+    private static string BuildTaskJson(TodoItem local, bool includeLocalId = false)
     {
         using var stream = new MemoryStream();
         using (var w = new Utf8JsonWriter(stream))
         {
             w.WriteStartObject();
             w.WriteString("title", local.Title);
+        if (includeLocalId)
+        {
+            w.WriteStartArray("linkedResources");
+            w.WriteStartObject();
+            w.WriteString("applicationName", LinkedResourceApp);
+            w.WriteString("displayName", LinkedResourceApp);
+            w.WriteString("externalId", local.Id);
+            w.WriteEndObject();
+            w.WriteEndArray();
+        }
             w.WriteString("status", local.Done ? "completed" : "notStarted");
             w.WritePropertyName("body");
             w.WriteStartObject();
@@ -448,22 +481,6 @@ public sealed class MsToDoSync
 
     private static bool IsCompleted(GraphTask task) =>
         string.Equals(task.Status, "completed", StringComparison.OrdinalIgnoreCase);
-
-    /// <summary>远端有同标题、本地尚未绑定的任务。</summary>
-    private GraphTask? FindUnboundRemote(Dictionary<string, GraphTask> remoteById, string title)
-    {
-        title = (title ?? "").Trim();
-        if (title.Length == 0) return null;
-        foreach (var rt in remoteById.Values)
-        {
-            if (!string.Equals((rt.Title ?? "").Trim(), title, StringComparison.Ordinal))
-                continue;
-            if (_store.FindByGraphId(rt.Id) != null)
-                continue;
-            return rt;
-        }
-        return null;
-    }
 
     private static string ToHtml(string? text)
     {

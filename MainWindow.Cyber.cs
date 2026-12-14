@@ -29,7 +29,9 @@ namespace DeskWidgets;
 
 public partial class MainWindow
 {
-    // ----- 网安热点（独立页签：上列表点开即消失；下详情可原文/收藏） -----
+    // ----- 网安热点 -----
+    private ulong? _cyberNavigationId;
+    private DispatcherTimer? _cyberNavigationTimeout;
 
     private void StyleCyberModeTabs()
     {
@@ -349,9 +351,10 @@ public partial class MainWindow
         BtnCyberNewsWeixin.Visibility = Visibility.Visible;
         BtnCyberNewsWeixin.Content = "分享";
         UpdateCyberFavButton();
+        UpdateCyberFallbackSummary(item);
         await NavigateCyberWebAsync(item.Link);
         // 仅首次打开详情时 Activate；连切新闻时抢焦点会让 WebView 停在旧页
-        if (wasEmpty)
+        if (wasEmpty && ReferenceEquals(_cyberNewsOpen, item))
         {
             ScheduleShellFocusReclaim(
                 activate: true,
@@ -372,21 +375,16 @@ public partial class MainWindow
             return;
 
         _cyberNewsOpen = null;
-        _cyberWebTargetUrl = null;
-        _cyberWebNavEpoch++;
-        try { _cyberNavCts?.Cancel(); } catch { /* ignore */ }
+        CancelCyberNavigation();
         CyberNewsDetailSource.Text = "→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑/Shift+空格上翻";
         BtnCyberNewsFav.Content = "收藏";
         BtnCyberNewsFav.Visibility = Visibility.Collapsed;
         BtnCyberNewsWeixin.Content = "分享";
         BtnCyberNewsWeixin.Visibility = Visibility.Collapsed;
-        CyberNewsWebHint.Text = "→ 下一条 · ← 刷新 · ↓/空格下翻 · ↑上翻";
-        CyberNewsWebHint.Visibility = Visibility.Visible;
+        UpdateCyberFallbackSummary(null);
+        ShowCyberFallback("从左侧选择一条新闻");
         if (_cyberWeb is { } web)
-        {
-            web.Visibility = Visibility.Collapsed;
             BlankCyberWeb(web);
-        }
     }
 
     private void UnloadCyberWeb()
@@ -661,6 +659,7 @@ public partial class MainWindow
                 if (IsHttpOrHttps(e.Uri))
                     OpenExternalUrl(e.Uri);
             };
+            core.NavigationStarting += CyberWeb_NavigationStarting;
             core.NavigationCompleted += CyberWeb_NavigationCompleted;
             _cyberWebReady = true;
         }
@@ -671,117 +670,130 @@ public partial class MainWindow
         }
     }
 
-    private void CyberWeb_NavigationCompleted(
-        object? sender,
-        Microsoft.Web.WebView2.Core.CoreWebView2NavigationCompletedEventArgs e)
+    private void CyberWeb_NavigationStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
     {
-        try
-        {
-            if (e.IsSuccess && sender is Microsoft.Web.WebView2.Core.CoreWebView2 core)
-                _ = core.ExecuteScriptAsync("window.__dwSweep&&window.__dwSweep()");
+        if (!ReferenceEquals(sender, _cyberWeb?.CoreWebView2) || _cyberWebTargetUrl == null ||
+            _cyberNavigationId != null || e.IsRedirected)
+            return;
 
-            if (_cyberWeb is not { } web || !ReferenceEquals(sender, web.CoreWebView2) || _cyberNewsOpen == null) return;
-            var src = web.CoreWebView2?.Source;
-            if (string.IsNullOrEmpty(src) || src.StartsWith("about:", StringComparison.OrdinalIgnoreCase))
-                return;
-            if (!string.IsNullOrEmpty(_cyberWebTargetUrl)
-                && !UrlsLooselyMatch(src, _cyberWebTargetUrl))
-                return;
-
-            if (e.IsSuccess)
-            {
-                CyberNewsWebHint.Visibility = Visibility.Collapsed;
-                web.Visibility = Visibility.Visible;
-            }
-            else
-            {
-                CyberNewsWebHint.Text = "页面加载失败，可点「浏览器」打开";
-                CyberNewsWebHint.Visibility = Visibility.Visible;
-            }
-            if (_tab != TabMode.Cyber)
-                _ = SuspendInactiveWebViewAsync(web, TabMode.Cyber);
-        }
-        catch { /* ignore */ }
+        if (Uri.TryCreate(e.Uri, UriKind.Absolute, out var requested) &&
+            Uri.TryCreate(_cyberWebTargetUrl, UriKind.Absolute, out var target) &&
+            requested.Equals(target))
+            _cyberNavigationId = e.NavigationId;
     }
 
-    private static bool UrlsLooselyMatch(string a, string b)
+    private void CyberWeb_NavigationCompleted(object? sender, CoreWebView2NavigationCompletedEventArgs e)
     {
-        if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
-        try
+        if (_cyberWeb is not { CoreWebView2: { } core } web || !ReferenceEquals(sender, core) ||
+            _cyberNavigationId != e.NavigationId)
+            return;
+
+        _cyberNavigationTimeout?.Stop();
+        _cyberNavigationId = null;
+        _cyberWebTargetUrl = null;
+        if (!e.IsSuccess || e.HttpStatusCode >= 400)
         {
-            var ua = new Uri(a);
-            var ub = new Uri(b);
-            return string.Equals(ua.GetLeftPart(UriPartial.Path).TrimEnd('/'),
-                       ub.GetLeftPart(UriPartial.Path).TrimEnd('/'),
-                       StringComparison.OrdinalIgnoreCase);
+            ShowCyberFallback(e.HttpStatusCode >= 400
+                ? $"原网页返回 HTTP {e.HttpStatusCode}，可点「浏览器」打开"
+                : "页面加载失败，可点「浏览器」打开");
+            return;
         }
-        catch
-        {
-            return false;
-        }
+
+        CyberNewsFallback.Visibility = Visibility.Collapsed;
+        web.Visibility = Visibility.Visible;
+        if (_tab != TabMode.Cyber)
+            _ = SuspendInactiveWebViewAsync(web, TabMode.Cyber);
+    }
+
+    private void UpdateCyberFallbackSummary(CyberNewsItem? item)
+    {
+        var summary = item?.Summary?.Trim() ?? "";
+        CyberNewsWebSummary.Text = summary.Length > 540 ? summary[..540] + "…" : summary;
+        CyberNewsWebSummary.Visibility = summary.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void ShowCyberFallback(string message)
+    {
+        if (_cyberWeb is { } web)
+            web.Visibility = Visibility.Collapsed;
+        CyberNewsWebHint.Text = message;
+        CyberNewsFallback.Visibility = Visibility.Visible;
+    }
+
+    private void CancelCyberNavigation()
+    {
+        _cyberWebNavEpoch++;
+        _cyberNavCts?.Cancel();
+        _cyberWebTargetUrl = null;
+        _cyberNavigationId = null;
+        _cyberNavigationTimeout?.Stop();
+        try { _cyberWeb?.CoreWebView2?.Stop(); }
+        catch (InvalidOperationException) { /* WebView 已关闭。 */ }
+        catch (COMException) { /* 浏览器进程已退出。 */ }
+    }
+
+    private void CyberNavigationTimeout_Tick(object? sender, EventArgs e)
+    {
+        CancelCyberNavigation();
+        ShowCyberFallback("页面加载超时，可点「浏览器」打开或重新选择新闻");
     }
 
     private async Task NavigateCyberWebAsync(string? url)
     {
-        if (!IsHttpOrHttps(url))
+        CancelCyberNavigation();
+        if (!IsHttpOrHttps(url) || !Uri.TryCreate(url!.Trim(), UriKind.Absolute, out var target))
         {
-            CyberNewsWebHint.Text = "无有效链接，可点「浏览器」或换下一条";
-            CyberNewsWebHint.Visibility = Visibility.Visible;
+            ShowCyberFallback("这条新闻没有可用的原文链接");
             return;
         }
 
-        // 连按切换：合并到最后一条
-        _cyberNavCts?.Cancel();
         var cts = new CancellationTokenSource();
         _cyberNavCts = cts;
-        var epoch = ++_cyberWebNavEpoch;
-        var target = url!.Trim();
-        _cyberWebTargetUrl = target;
+        var epoch = _cyberWebNavEpoch;
+        ShowCyberFallback("正在加载原文…");
+        if (_cyberNavigationTimeout == null)
+        {
+            _cyberNavigationTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(15) };
+            _cyberNavigationTimeout.Tick += CyberNavigationTimeout_Tick;
+        }
+        _cyberNavigationTimeout.Start();
 
         try
         {
+            // 合并连续切换，等侧栏尺寸稳定后再创建或导航。
             await Task.Delay(50, cts.Token);
             while (_islandAnimating)
                 await Task.Delay(32, cts.Token);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
 
-        if (epoch != _cyberWebNavEpoch) return;
+            await EnsureCyberWebAsync();
+            if (epoch != _cyberWebNavEpoch) return;
+            if (!_cyberWebReady || _cyberWeb is not { CoreWebView2: { } core } web)
+            {
+                _cyberNavigationTimeout.Stop();
+                ShowCyberFallback("内置浏览器不可用，可点「浏览器」打开");
+                return;
+            }
 
-        await EnsureCyberWebAsync();
-        if (epoch != _cyberWebNavEpoch) return;
-
-        if (_cyberWeb is not { CoreWebView2: not null } web)
-        {
-            CyberNewsWebHint.Text = "WebView 不可用，请点「浏览器」打开";
-            CyberNewsWebHint.Visibility = Visibility.Visible;
-            return;
-        }
-
-        CyberNewsWebHint.Text = "加载中…";
-        CyberNewsWebHint.Visibility = Visibility.Visible;
-        web.Visibility = Visibility.Visible;
-        try
-        {
-            var core = web.CoreWebView2;
             core.Resume();
             web.ZoomFactor = 1.0;
-            try { core.Stop(); } catch { /* ignore */ }
-
-            var cur = core.Source ?? "";
-            if (UrlsLooselyMatch(cur, target))
+            _cyberWebTargetUrl = target.AbsoluteUri;
+            if (string.Equals(core.Source, _cyberWebTargetUrl, StringComparison.Ordinal))
                 core.Reload();
             else
-                core.Navigate(target);
+                core.Navigate(_cyberWebTargetUrl);
         }
-        catch
+        catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+        catch (Exception ex) when (ex is InvalidOperationException or COMException or ArgumentException)
         {
             if (epoch != _cyberWebNavEpoch) return;
-            CyberNewsWebHint.Text = "页面加载失败，可点「浏览器」打开";
-            CyberNewsWebHint.Visibility = Visibility.Visible;
+            CancelCyberNavigation();
+            ShowCyberFallback("页面加载失败，可点「浏览器」打开");
+        }
+        finally
+        {
+            if (ReferenceEquals(_cyberNavCts, cts))
+                _cyberNavCts = null;
+            cts.Dispose();
         }
     }
 

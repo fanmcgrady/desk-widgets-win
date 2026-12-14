@@ -43,15 +43,25 @@ public partial class MainWindow
         RebuildCalendar();
     }
 
-    private void Today_Click(object sender, RoutedEventArgs e)
+    private void Today_Click(object sender, RoutedEventArgs e) => SelectTodoDay(DateTime.Today);
+
+    private void AllTodos_Click(object sender, RoutedEventArgs e)
     {
-        var t = DateTime.Today;
-        _year = t.Year;
-        _month = t.Month;
-        _selected = t;
+        _filterByDay = false;
+        RefreshTodoScope();
+    }
+
+    private void SelectTodoDay(DateTime date)
+    {
+        _selected = date.Date;
+        _year = date.Year;
+        _month = date.Month;
         _filterByDay = true;
-        _tab = TabMode.Todo;
-        StyleTabs();
+        RefreshTodoScope();
+    }
+
+    private void RefreshTodoScope()
+    {
         RebuildCalendar();
         UpdateDueHint();
         UpdateTodoPlaceholder();
@@ -180,19 +190,14 @@ public partial class MainWindow
                 VerticalContentAlignment = VerticalAlignment.Center,
             };
 
-            var capture = date;
+            btn.Tag = date;
+            System.Windows.Automation.AutomationProperties.SetName(btn, $"{date:yyyy年M月d日}，{count} 项待办");
             btn.Click += (_, _) =>
             {
-                _selected = capture;
-                _year = capture.Year;
-                _month = capture.Month;
-                _filterByDay = true;
-                _tab = TabMode.Todo;
-                StyleTabs();
-                RebuildCalendar();
-                UpdateDueHint();
-                UpdateTodoPlaceholder();
-                ReloadTodos();
+                var restoreFocus = btn.IsKeyboardFocused;
+                SelectTodoDay(date);
+                if (restoreFocus)
+                    DayGrid.Children.OfType<WpfButton>().FirstOrDefault(day => day.Tag is DateTime value && value == date)?.Focus();
             };
 
             DayGrid.Children.Add(btn);
