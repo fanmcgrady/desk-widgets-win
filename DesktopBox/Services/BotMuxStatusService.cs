@@ -1,6 +1,3 @@
-using System.Diagnostics;
-using System.Text;
-
 namespace DesktopBox.Services;
 
 internal static class BotMuxStatusService
@@ -8,7 +5,10 @@ internal static class BotMuxStatusService
     public static LocalServiceStatus Probe()
     {
         // Keep only worker names and connection states from the status table.
-        var result = RunWsl("""
+        var output = WslRunner.Capture(new[]
+        {
+            "-d", "Ubuntu-20.04", "-e", "bash", "-lc",
+            """
             bin=$(command -v botmux 2>/dev/null)
             [ -n "$bin" ] || bin="$HOME/.botmux/bin/botmux"
             if [ -x "$bin" ]; then
@@ -39,14 +39,15 @@ internal static class BotMuxStatusService
             else
                 printf 'offline'
             fi
-            """, TimeSpan.FromSeconds(6), "Ubuntu-20.04");
+            """
+        }, TimeSpan.FromSeconds(6));
+        var result = output.TimedOut ? null : output.Stdout.Trim();
 
         var lines = result?.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (lines is { Length: > 1 } && lines[0] == "online")
         {
             var bots = lines[1..];
-            var connected = bots.Count(bot => bot.EndsWith(" · 已连接", StringComparison.Ordinal));
-            return new(LocalServiceRunState.Running, $"{connected}/{bots.Length}", string.Join(Environment.NewLine, bots));
+            return new(LocalServiceRunState.Running, $"（{bots.Length}个智能体）", string.Join(Environment.NewLine, bots));
         }
 
         return result switch
@@ -56,48 +57,6 @@ internal static class BotMuxStatusService
             "offline" => new(LocalServiceRunState.Stopped, "未启动", "WSL · 未发现 BotMux 进程"),
             _ => LocalServiceStatus.Unknown
         };
-    }
-
-    private static string? RunWsl(string bashLc, TimeSpan timeout, string? distribution = null)
-    {
-        try
-        {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "wsl.exe",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = false,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            if (distribution is not null)
-            {
-                psi.ArgumentList.Add("-d");
-                psi.ArgumentList.Add(distribution);
-            }
-            psi.ArgumentList.Add("-e");
-            psi.ArgumentList.Add("bash");
-            psi.ArgumentList.Add("-lc");
-            psi.ArgumentList.Add(bashLc);
-
-            using var proc = Process.Start(psi);
-            if (proc is null) return null;
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            if (!proc.WaitForExit((int)timeout.TotalMilliseconds))
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
-                return null;
-            }
-
-            var stdout = stdoutTask.GetAwaiter().GetResult();
-            return string.IsNullOrWhiteSpace(stdout) ? null : stdout.Trim();
-        }
-        catch
-        {
-            return null;
-        }
     }
 }
 

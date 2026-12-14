@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using DesktopBox.Services;
 using System.IO;
 using System.Text;
 using System.Text.Json;
@@ -185,38 +186,13 @@ public sealed class CursorAgentClient
         const string fallback = "cursor-agent";
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "wsl.exe",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            psi.ArgumentList.Add("-e");
-            psi.ArgumentList.Add("bash");
-            psi.ArgumentList.Add("-lc");
-            psi.ArgumentList.Add("export PATH=\"$HOME/.local/bin:$PATH\"; command -v cursor-agent || command -v agent");
-
-            using var proc = Process.Start(psi);
-            if (proc == null) return (false, fallback);
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);
-            var exitTask = proc.WaitForExitAsync(ct);
-            // WSL 冷启动可能慢；超时杀掉，避免拖死探测
-            var finished = await Task.WhenAny(exitTask, Task.Delay(8000)).ConfigureAwait(false);
-            if (finished != exitTask && !proc.HasExited)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
-                try { await exitTask.WaitAsync(TimeSpan.FromSeconds(2), CancellationToken.None).ConfigureAwait(false); }
-                catch { /* ignore */ }
-                return (false, fallback);
-            }
-
-            await exitTask.ConfigureAwait(false);
-            var stdout = (await stdoutTask.ConfigureAwait(false)).Trim();
-            if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(stdout) && stdout.Contains('/'))
+            var output = await WslRunner.CaptureAsync(
+                new[] { "-e", "bash", "-lc", "export PATH=\"$HOME/.local/bin:$PATH\"; command -v cursor-agent || command -v agent" },
+                TimeSpan.FromSeconds(8),
+                redirectError: true,
+                ct).ConfigureAwait(false);
+            var stdout = output.Stdout.Trim();
+            if (!output.TimedOut && output.ExitCode == 0 && stdout.Contains('/'))
                 return (true, Path.GetFileName(stdout.Replace('\\', '/')));
         }
         catch (OperationCanceledException) { throw; }
@@ -348,19 +324,7 @@ public sealed class CursorAgentClient
         var script = BuildWslRunScript(wslWorkspace, ToWslPath(promptFile), continueSession, mode);
         await File.WriteAllTextAsync(scriptFile, script, new UTF8Encoding(false), ct).ConfigureAwait(false);
 
-        var psi = new ProcessStartInfo
-        {
-            FileName = "wsl.exe",
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        psi.ArgumentList.Add("-e");
-        psi.ArgumentList.Add("bash");
-        psi.ArgumentList.Add(ToWslPath(scriptFile));
+        var psi = WslRunner.Create(new[] { "-e", "bash", ToWslPath(scriptFile) }, redirectError: true);
 
         var key = Environment.GetEnvironmentVariable("CURSOR_API_KEY");
         if (!string.IsNullOrWhiteSpace(key))

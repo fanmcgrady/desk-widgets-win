@@ -11,8 +11,10 @@ internal sealed class SystemStatsService : IDisposable
     private readonly Dispatcher _dispatcher;
     private bool _started;
     private bool _suspended;
+    private static readonly TimeSpan BotMuxInterval = TimeSpan.FromMinutes(3);
     private bool _botMuxReading;
     private long _nextBotMuxRead;
+    private long _lastBotMuxRead;
     private LocalServiceStatus _botMux = LocalServiceStatus.Unknown;
 
     public event EventHandler<SystemStatsSample>? Sampled;
@@ -129,6 +131,16 @@ internal sealed class SystemStatsService : IDisposable
         }
     }
 
+    public void RefreshBotMuxNow()
+    {
+        if (_suspended || !_started || _botMuxReading)
+            return;
+        if (Environment.TickCount64 - _lastBotMuxRead < 15_000)
+            return;
+        _nextBotMuxRead = 0;
+        _ = RefreshBotMuxAsync();
+    }
+
     private async Task RefreshBotMuxAsync()
     {
         if (_botMuxReading || Environment.TickCount64 < _nextBotMuxRead)
@@ -143,7 +155,8 @@ internal sealed class SystemStatsService : IDisposable
         finally
         {
             _botMuxReading = false;
-            _nextBotMuxRead = Environment.TickCount64 + 30_000;
+            _lastBotMuxRead = Environment.TickCount64;
+            _nextBotMuxRead = _lastBotMuxRead + (long)BotMuxInterval.TotalMilliseconds;
         }
     }
 

@@ -436,36 +436,15 @@ internal static class CursorUsageService
                     return token;
             }
 
-            var psi = new ProcessStartInfo
-            {
-                FileName = "wsl.exe",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = false,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            psi.ArgumentList.Add("-e");
-            psi.ArgumentList.Add("bash");
-            psi.ArgumentList.Add("-lc");
-            psi.ArgumentList.Add("cat \"$HOME/.config/cursor/auth.json\" 2>/dev/null");
-
-            using var proc = Process.Start(psi);
-            if (proc is null) return null;
-
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            var exited = await WaitForExitAsync(proc, TimeSpan.FromSeconds(4)).ConfigureAwait(false);
-            if (!exited)
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
-                return null;
-            }
-
-            var stdout = await stdoutTask.ConfigureAwait(false);
-            if (proc.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+            var output = await WslRunner.CaptureAsync(
+                new[] { "-e", "bash", "-lc", "cat \"$HOME/.config/cursor/auth.json\" 2>/dev/null" },
+                TimeSpan.FromSeconds(4),
+                redirectError: false,
+                CancellationToken.None).ConfigureAwait(false);
+            if (output.TimedOut || output.ExitCode != 0 || string.IsNullOrWhiteSpace(output.Stdout))
                 return null;
 
-            return ParseAccessToken(stdout);
+            return ParseAccessToken(output.Stdout);
         }
         catch
         {
@@ -518,20 +497,6 @@ internal static class CursorUsageService
         catch { /* ignore */ }
 
         return null;
-    }
-
-    private static async Task<bool> WaitForExitAsync(Process proc, TimeSpan timeout)
-    {
-        using var cts = new CancellationTokenSource(timeout);
-        try
-        {
-            await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false);
-            return true;
-        }
-        catch (OperationCanceledException)
-        {
-            return false;
-        }
     }
 
     private static string? TryReadIdeAccessToken()

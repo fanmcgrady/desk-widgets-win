@@ -53,10 +53,12 @@ public partial class StatsAppBarWindow : Window
     private readonly DispatcherTimer _taskbarTimer = new(DispatcherPriority.Background) { Interval = TaskbarSearchInterval };
     private readonly DispatcherTimer _windowOrderTimer = new(DispatcherPriority.Background)
     {
-        Interval = TimeSpan.FromMilliseconds(100)
+        Interval = TimeSpan.FromSeconds(1)
     };
     private bool _checkingTaskbar;
     private Rectangle? _taskbarSlot;
+    private Rectangle _lastTaskbarBounds;
+    private long _nextFullTaskbarScan;
     private Rectangle? _bottomPosition;
     private CursorUsageInfo _lastUsage = CursorUsageInfo.Unknown;
     private CodexUsageInfo _lastCodex = CodexUsageInfo.Unknown;
@@ -74,6 +76,7 @@ public partial class StatsAppBarWindow : Window
         _windowOrderTimer.Tick += (_, _) => RestoreWindowOrder();
         _noticeTimeout.Tick += (_, _) => ClearNotice();
         _stats.Sampled += OnStatsSampled;
+        BotMuxStatusChip.MouseEnter += (_, _) => _stats.RefreshBotMuxNow();
         _clipboard.Changed += OnClipboardChanged;
     }
 
@@ -185,6 +188,14 @@ public partial class StatsAppBarWindow : Window
         var padding = (int)Math.Ceiling(5 * dpi.DpiScaleX);
         var previousSlot = _taskbarSlot;
 
+        if (_embeddedSource is { IsDisposed: false } && TaskbarSlot.TryGetBounds(out var barBounds))
+        {
+            var unchanged = barBounds == _lastTaskbarBounds;
+            _lastTaskbarBounds = barBounds;
+            if (unchanged && Environment.TickCount64 < _nextFullTaskbarScan)
+                return;
+        }
+
         _checkingTaskbar = true;
         try
         {
@@ -208,6 +219,9 @@ public partial class StatsAppBarWindow : Window
             {
                 _taskbarSlot = target;
                 _taskbarTimer.Interval = EmbeddedTaskbarCheckInterval;
+                _nextFullTaskbarScan = Environment.TickCount64 + 30_000;
+                if (TaskbarSlot.TryGetBounds(out var embeddedBounds))
+                    _lastTaskbarBounds = embeddedBounds;
                 _windowOrderTimer.Stop();
                 return;
             }
@@ -578,7 +592,7 @@ public partial class StatsAppBarWindow : Window
         if (botMuxChanged)
         {
             BotMuxDot.Fill = sample.BotMux.State == LocalServiceRunState.Running ? BotMuxRunningDot : BotMuxIdleDot;
-            BotMuxLabel.Text = $"BotMux {sample.BotMux.Label}";
+            BotMuxLabel.Text = FormatBotMuxLabel(sample.BotMux.Label);
             BotMuxStatusChip.ToolTip = CompactBotMuxDetails(sample.BotMux.Detail) ?? BotMuxLabel.Text;
         }
 
@@ -696,10 +710,13 @@ public partial class StatsAppBarWindow : Window
 
         var bots = CompactBotMuxDetails(_lastBotMux.Detail);
         var botSummary = bots is null ? "" : $"  {bots}";
-        var footer = DetailText($"BotMux {_lastBotMux.Label}{botSummary}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
+        var footer = DetailText($"{FormatBotMuxLabel(_lastBotMux.Label)}{botSummary}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
         footer.ToolTip = _lastBotMux.Detail;
         DetailRows.Children.Add(footer);
     }
+
+    private static string FormatBotMuxLabel(string label) =>
+        label.StartsWith('（') ? "BotMux" + label : "BotMux " + label;
 
     private static string? CompactBotMuxDetails(string? detail)
     {

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
@@ -133,8 +132,11 @@ internal static class CodexUsageService
     private static string? RunUsageProbe()
     {
         var script = Path.Combine(Path.GetTempPath(), ProbeName);
-        File.WriteAllText(script, ProbePy, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        return RunWsl(ToWslPath(script), 20000);
+        WriteProbeIfChanged(script);
+        var output = WslRunner.Capture(
+            new[] { "-d", "Ubuntu-20.04", "-e", "python3", ToWslPath(script) },
+            TimeSpan.FromSeconds(20));
+        return output.TimedOut ? null : output.Stdout.Trim();
     }
 
     private static string ToWslPath(string windowsPath)
@@ -395,42 +397,19 @@ internal static class CodexUsageService
         }
     }
 
-    private static string? RunWsl(string scriptPath, int timeoutMs)
+    private static void WriteProbeIfChanged(string script)
     {
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = "wsl.exe",
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = false,
-                CreateNoWindow = true,
-                StandardOutputEncoding = Encoding.UTF8,
-            };
-            psi.ArgumentList.Add("-d");
-            psi.ArgumentList.Add("Ubuntu-20.04");
-            psi.ArgumentList.Add("-e");
-            psi.ArgumentList.Add("python3");
-            psi.ArgumentList.Add(scriptPath);
-
-            using var proc = Process.Start(psi);
-            if (proc is null)
-                return null;
-            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
-            if (!proc.WaitForExit(timeoutMs))
-            {
-                try { proc.Kill(entireProcessTree: true); } catch { /* ignore */ }
-                return null;
-            }
-
-            var stdout = stdoutTask.GetAwaiter().GetResult();
-            return string.IsNullOrWhiteSpace(stdout) ? null : stdout.Trim();
+            if (File.Exists(script) && File.ReadAllText(script) == ProbePy)
+                return;
         }
         catch
         {
-            return null;
+            // 读不到旧脚本时直接重写
         }
+
+        File.WriteAllText(script, ProbePy, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
     }
 }
 

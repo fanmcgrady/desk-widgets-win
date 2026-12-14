@@ -12,6 +12,16 @@ internal static class TaskbarSlot
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Hyperlink),
         new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem));
 
+    public static bool TryGetBounds(out Rectangle bounds)
+    {
+        bounds = Rectangle.Empty;
+        var handle = NativeMethods.FindWindow("Shell_TrayWnd", null);
+        if (handle == IntPtr.Zero || !GetWindowRect(handle, out var rect))
+            return false;
+        bounds = Rectangle.FromLTRB(rect.Left, rect.Top, rect.Right, rect.Bottom);
+        return true;
+    }
+
     // Runs off the UI thread because Explorer supplies the automation elements.
     public static (bool LayoutKnown, Rectangle? Slot) Find(
         Rectangle screen, Rectangle? previousSlot, int minWidth, int maxWidth, int height, int padding)

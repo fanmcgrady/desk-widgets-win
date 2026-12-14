@@ -16,7 +16,7 @@ public static class PowerBudget
     }
 
     /// <summary>侧栏收起且远离左缘时的探测间隔。</summary>
-    public const int EdgeIdleMs = 350;
+    public const int EdgeIdleMs = 800;
 
     /// <summary>侧栏收起且靠近左缘。</summary>
     public const int EdgeNearMs = 60;
