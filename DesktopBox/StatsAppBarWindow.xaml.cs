@@ -570,6 +570,8 @@ public partial class StatsAppBarWindow : Window
         var botMuxChanged = _lastBotMux != sample.BotMux;
         var detailsChanged = codexChanged || cursorChanged || botMuxChanged ||
             (int)_uptime.TotalMinutes != (int)sample.Uptime.TotalMinutes;
+        if (detailsChanged)
+            _detailBuiltAt = null;
         _lastCodex = sample.Codex;
         _lastUsage = sample.Cursor;
         _lastBotMux = sample.BotMux;
@@ -591,9 +593,14 @@ public partial class StatsAppBarWindow : Window
         }
         if (botMuxChanged)
         {
-            BotMuxDot.Fill = sample.BotMux.State == LocalServiceRunState.Running ? BotMuxRunningDot : BotMuxIdleDot;
-            BotMuxLabel.Text = FormatBotMuxLabel(sample.BotMux.Label);
-            BotMuxStatusChip.ToolTip = CompactBotMuxDetails(sample.BotMux.Detail) ?? BotMuxLabel.Text;
+            BotMuxDot.Fill = sample.BotMux.State switch
+            {
+                LocalServiceRunState.Running => BotMuxRunningDot,
+                LocalServiceRunState.Degraded => DetailQuotaOrange,
+                _ => BotMuxIdleDot
+            };
+            BotMuxLabel.Text = $"BotMux {sample.BotMux.Label}";
+            BotMuxStatusChip.ToolTip = CompactBotMuxDetails(sample.BotMux.Detail) ?? sample.BotMux.Detail ?? BotMuxLabel.Text;
         }
 
         if (DetailPopup.IsOpen)
@@ -657,8 +664,14 @@ public partial class StatsAppBarWindow : Window
 
     private void CloseDetail() => DetailPopup.IsOpen = false;
 
+    private long? _detailBuiltAt;
+
     private void FillDetails()
     {
+        var minute = DateTime.Now.Ticks / TimeSpan.TicksPerMinute;
+        if (_detailBuiltAt == minute)
+            return;
+
         DetailRows.Children.Clear();
 
         var columns = new Grid();
@@ -710,13 +723,10 @@ public partial class StatsAppBarWindow : Window
 
         var bots = CompactBotMuxDetails(_lastBotMux.Detail);
         var botSummary = bots is null ? "" : $"  {bots}";
-        var footer = DetailText($"{FormatBotMuxLabel(_lastBotMux.Label)}{botSummary}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
-        footer.ToolTip = _lastBotMux.Detail;
+        var footer = DetailText($"BotMux {_lastBotMux.Label}{botSummary}   ·   开机 {SystemStatsService.FormatUptime(_uptime)}");
         DetailRows.Children.Add(footer);
+        _detailBuiltAt = minute;
     }
-
-    private static string FormatBotMuxLabel(string label) =>
-        label.StartsWith('（') ? "BotMux" + label : "BotMux " + label;
 
     private static string? CompactBotMuxDetails(string? detail)
     {
@@ -725,7 +735,7 @@ public partial class StatsAppBarWindow : Window
 
         return detail.Replace("botmux-", "#", StringComparison.Ordinal)
             .Replace(" · ", " ", StringComparison.Ordinal)
-            .Replace(Environment.NewLine, "  /  ", StringComparison.Ordinal);
+            .Replace(Environment.NewLine, " · ", StringComparison.Ordinal);
     }
 
     private static StackPanel AddDetailCard(Grid columns, int column, string title, string? subtitle = null)

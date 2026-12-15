@@ -18,7 +18,7 @@ public partial class MainWindow
     private static readonly SolidColorBrush IslandHitBrush = new(MediaColor.FromArgb(1, 0, 0, 0));
     private readonly SolidColorBrush _islandSurfaceBrush = new();
     private MediaColor _islandPanelTone;
-    private const int IslandOpenMs = 320;
+    private const int IslandOpenMs = 200;
     private const double IslandCloseFactor = 0.75;
     private const double IslandKeyFactor = 0.6;
 
@@ -30,7 +30,6 @@ public partial class MainWindow
     private Visibility _cyberVis, _mailVis, _agentVis;
     private bool _islandShowContent;
     private bool _islandKeyboard;
-    private bool _islandResizeOnly;
     private double _islandElapsedMs;
     private TimeSpan? _islandLastFrame;
     private int _islandFromX, _islandFromY, _islandFromW, _islandFromH;
@@ -100,7 +99,7 @@ public partial class MainWindow
         if (showContent)
         {
             var background = (MediaBrush)FindResource("Bg");
-            if (_islandAnimating && !_islandResizeOnly && background is SolidColorBrush solid)
+            if (_islandAnimating && background is SolidColorBrush solid)
             {
                 _islandPanelTone = solid.Color;
                 _islandSurfaceBrush.Color = solid.Color;
@@ -149,11 +148,10 @@ public partial class MainWindow
 
     private void AnimateDock(bool expanded, bool keyboard = false)
     {
-        var wasAnimating = _islandAnimating && !_islandResizeOnly;
+        var wasAnimating = _islandAnimating;
         _islandStartGrowth = wasAnimating ? _islandGrowth : expanded ? 0 : 1;
         _islandStartOpacity = wasAnimating ? PanelBody.Opacity : _islandStartGrowth;
         StopIslandAnimation();
-        _islandResizeOnly = false;
         var screen = ResolveScreen(_dockScreen)
                      ?? WinForms.Screen.PrimaryScreen
                      ?? PickDefaultDockScreen();
@@ -196,11 +194,11 @@ public partial class MainWindow
             return;
 
         if (_islandLastFrame is { } previousFrame)
-            _islandElapsedMs += Math.Clamp((frame.RenderingTime - previousFrame).TotalMilliseconds, 0, 34);
+            _islandElapsedMs += Math.Max(0, (frame.RenderingTime - previousFrame).TotalMilliseconds);
         _islandLastFrame = frame.RenderingTime;
 
         var opening = _islandShowContent;
-        var duration = _islandResizeOnly ? 180 : _islandKeyboard
+        var duration = _islandKeyboard
             ? IslandOpenMs * IslandKeyFactor
             : opening ? IslandOpenMs : IslandOpenMs * IslandCloseFactor;
         var t = _islandElapsedMs / duration;
@@ -211,12 +209,6 @@ public partial class MainWindow
                          ?? PickDefaultDockScreen();
             StopIslandAnimation();
             PlaceOnScreen(screen, expanded: opening);
-            return;
-        }
-
-        if (_islandResizeOnly)
-        {
-            SetIslandClip(IslandBezier(0.22, 0.8, 0.28, 1, t));
             return;
         }
 
@@ -260,26 +252,24 @@ public partial class MainWindow
     {
         _islandGrowth = grown;
         var scale = _islandScale;
-        var heightGrowth = _islandResizeOnly ? grown : Math.Pow(grown, 1.3);
-        var inset = _islandResizeOnly ? 0 : (IslandHitWidthDip - IslandPillWidthDip) / 2 * (1 - grown);
+        var heightGrowth = Math.Pow(grown, 1.3);
+        var inset = (IslandHitWidthDip - IslandPillWidthDip) / 2 * (1 - grown);
         var x = (_islandFromX + (_islandToX - _islandFromX) * grown - _islandToX) / scale + inset;
         var y = (_islandFromY + (_islandToY - _islandFromY) * heightGrowth - _islandToY) / scale;
         var w = (_islandFromW + (_islandToW - _islandFromW) * grown) / scale - inset * 2;
         var h = (_islandFromH + (_islandToH - _islandFromH) * heightGrowth) / scale;
-        var radius = _islandResizeOnly ? 0 : Math.Min(w / 2, (2 + 24 * grown) * (1 - grown));
+        var radius = Math.Min(w / 2, (2 + 24 * grown) * (1 - grown));
         _islandClip.Rect = new Rect(x, y, Math.Max(1, w), Math.Max(1, h));
         _islandClip.RadiusX = radius;
         _islandClip.RadiusY = radius;
         if (PanelShell.Clip != _islandClip)
             PanelShell.Clip = _islandClip;
-        if (!_islandResizeOnly)
+
+        PanelRevealOffset.X = -10 * (1 - PanelBody.Opacity);
+        if (ReferenceEquals(PanelShell.Background, _islandSurfaceBrush))
         {
-            PanelRevealOffset.X = -10 * (1 - PanelBody.Opacity);
-            if (ReferenceEquals(PanelShell.Background, _islandSurfaceBrush))
-            {
-                var tint = IslandSpan(grown, 0, 0.11);
-                _islandSurfaceBrush.Color = IslandIndicatorTone + (_islandPanelTone - IslandIndicatorTone) * (float)tint;
-            }
+            var tint = IslandSpan(grown, 0, 0.11);
+            _islandSurfaceBrush.Color = IslandIndicatorTone + (_islandPanelTone - IslandIndicatorTone) * (float)tint;
         }
     }
 

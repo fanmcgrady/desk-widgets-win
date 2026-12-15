@@ -211,6 +211,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        MailReadHtml.IsVisibleChanged += OnPreviewWebVisibilityChanged;
 
         _sync = new MsToDoSync(_store);
         var now = DateTime.Today;

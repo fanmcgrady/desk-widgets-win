@@ -1,3 +1,4 @@
+using System.Windows;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 
@@ -13,13 +14,13 @@ public partial class MainWindow
     {
         if (_tab == TabMode.Cyber)
             ResumeWebView(_cyberReleaseTimer, _cyberWeb);
-        else if (leaveCyber && _cyberWeb is { } cyber)
-            ScheduleWebRelease(ref _cyberReleaseTimer, TabMode.Cyber, cyber, UnloadCyberWeb);
+        else if (leaveCyber && _cyberWeb is not null)
+            ScheduleWebRelease(ref _cyberReleaseTimer, TabMode.Cyber, UnloadCyberWeb);
 
         if (_tab == TabMode.Read)
             ResumeWebView(_wereadReleaseTimer, _wereadWeb);
-        else if (leaveWeread && _wereadWeb is { } weread)
-            ScheduleWebRelease(ref _wereadReleaseTimer, TabMode.Read, weread, UnloadWereadWeb);
+        else if (leaveWeread && _wereadWeb is not null)
+            ScheduleWebRelease(ref _wereadReleaseTimer, TabMode.Read, UnloadWereadWeb);
     }
 
     private static void ResumeWebView(DispatcherTimer? timer, WebView2? web)
@@ -30,7 +31,7 @@ public partial class MainWindow
         catch (System.Runtime.InteropServices.COMException) { /* The browser process exited. */ }
     }
 
-    private void ScheduleWebRelease(ref DispatcherTimer? timer, TabMode page, WebView2 web, Action unload)
+    private void ScheduleWebRelease(ref DispatcherTimer? timer, TabMode page, Action unload)
     {
         if (timer is null)
         {
@@ -45,18 +46,26 @@ public partial class MainWindow
         }
         timer.Stop();
         timer.Start();
-        _ = SuspendInactiveWebViewAsync(web, page);
     }
 
-    private async Task SuspendInactiveWebViewAsync(WebView2 web, TabMode page)
+    private void OnPreviewWebVisibilityChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is not WebView2 web) return;
+        if (web.IsVisible)
+            ResumeWebView(null, web);
+        else
+            _ = SuspendHiddenWebViewAsync(web);
+    }
+
+    private async Task SuspendHiddenWebViewAsync(WebView2 web)
     {
         await Dispatcher.Yield(DispatcherPriority.Background);
-        if (_tab == page || web.IsVisible || web.CoreWebView2 is not { } core)
+        if (web.IsVisible || web.CoreWebView2 is not { } core)
             return;
 
         try
         {
-            if (await core.TrySuspendAsync() && _tab == page)
+            if (await core.TrySuspendAsync() && web.IsVisible)
                 ResumeWebView(null, web);
         }
         catch (InvalidOperationException) { /* Hidden state may change during the request. */ }

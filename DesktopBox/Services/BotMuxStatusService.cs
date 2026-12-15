@@ -47,15 +47,17 @@ internal static class BotMuxStatusService
         if (lines is { Length: > 1 } && lines[0] == "online")
         {
             var bots = lines[1..];
-            return new(LocalServiceRunState.Running, $"（{bots.Length}个智能体）", string.Join(Environment.NewLine, bots));
+            var connected = bots.Count(bot => bot.EndsWith(" · 已连接", StringComparison.Ordinal));
+            var state = connected == bots.Length ? LocalServiceRunState.Running : LocalServiceRunState.Degraded;
+            return new(state, $"{connected}/{bots.Length}", string.Join(Environment.NewLine, bots));
         }
 
         return result switch
         {
-            "online" => new(LocalServiceRunState.Running, "运行", "WSL · BotMux supervisor 在线"),
-            "process" => new(LocalServiceRunState.Running, "运行", "WSL · BotMux 进程在，未读到 supervisor 状态"),
+            "online" => new(LocalServiceRunState.Unknown, "未知", "WSL · supervisor 在线，未读到 bot 列表"),
+            "process" => new(LocalServiceRunState.Unknown, "未知", "WSL · BotMux 进程在，未读到 supervisor 状态"),
             "offline" => new(LocalServiceRunState.Stopped, "未启动", "WSL · 未发现 BotMux 进程"),
-            _ => LocalServiceStatus.Unknown
+            _ => new(LocalServiceRunState.Unknown, "未知", "WSL · 未读到 BotMux 状态")
         };
     }
 }
@@ -64,6 +66,7 @@ internal enum LocalServiceRunState
 {
     Unknown,
     Running,
+    Degraded,
     Stopped,
 }
 

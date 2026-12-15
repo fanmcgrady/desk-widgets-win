@@ -626,6 +626,7 @@ public partial class MainWindow
                 DefaultBackgroundColor = System.Drawing.Color.White
             };
             _cyberWeb.PreviewGotKeyboardFocus += WebView_PreviewGotKeyboardFocus;
+            _cyberWeb.IsVisibleChanged += OnPreviewWebVisibilityChanged;
             CyberNewsWebHost.Children.Add(_cyberWeb);
         }
         var web = _cyberWeb;
@@ -701,8 +702,8 @@ public partial class MainWindow
 
         CyberNewsFallback.Visibility = Visibility.Collapsed;
         web.Visibility = Visibility.Visible;
-        if (_tab != TabMode.Cyber)
-            _ = SuspendInactiveWebViewAsync(web, TabMode.Cyber);
+        if (!web.IsVisible)
+            _ = SuspendHiddenWebViewAsync(web);
     }
 
     private void UpdateCyberFallbackSummary(CyberNewsItem? item)

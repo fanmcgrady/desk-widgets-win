@@ -848,7 +848,12 @@ public partial class MainWindow
         var preview = new MailPreview($"http://{MailPreviewHost}/{Guid.NewGuid():N}",
             Encoding.UTF8.GetBytes(html), allowExternalImages);
         _mailPreview = preview;
-        try { MailReadHtml.CoreWebView2.Navigate(preview.Url); }
+        try
+        {
+            var core = MailReadHtml.CoreWebView2;
+            core.Resume();
+            core.Navigate(preview.Url);
+        }
         catch
         {
             _mailPreview = null;

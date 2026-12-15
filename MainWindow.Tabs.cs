@@ -458,6 +458,7 @@ public partial class MainWindow
                 Visibility = Visibility.Collapsed,
                 DefaultBackgroundColor = System.Drawing.Color.White
             };
+            _wereadWeb.IsVisibleChanged += OnPreviewWebVisibilityChanged;
             WereadWebHost.Children.Add(_wereadWeb);
         }
         var web = _wereadWeb;
@@ -529,8 +530,8 @@ public partial class MainWindow
                     WereadHint.Text = "页面加载失败，可点「刷新」或「浏览器」。";
                     WereadHint.Visibility = Visibility.Visible;
                 }
-                if (_tab != TabMode.Read)
-                    _ = SuspendInactiveWebViewAsync(web, TabMode.Read);
+                if (!web.IsVisible)
+                    _ = SuspendHiddenWebViewAsync(web);
             };
             _wereadWebReady = true;
         }

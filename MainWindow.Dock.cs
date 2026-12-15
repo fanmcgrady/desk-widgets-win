@@ -254,39 +254,15 @@ public partial class MainWindow
         var screen = ResolveScreen(_dockScreen)
                      ?? WinForms.Screen.PrimaryScreen
                      ?? PickDefaultDockScreen();
-        MeasureDockRect(screen, true, out var x, out var y, out var width, out var height);
-        var previousWidth = _islandAnimating && _islandResizeOnly
-            ? (int)Math.Round(_islandClip.Rect.Width * _islandScale)
-            : _lastPlaceW;
+        MeasureDockRect(screen, true, out _, out _, out var width, out _);
+        var previousWidth = _lastPlaceW;
         if (!_pinned && previousWidth > width + 40 &&
             !IsPointNearExpandedPanel(WinForms.Control.MousePosition, includeEdgeHit: true))
         {
             _dock.BeginAwaitEnter();
         }
 
-        if (_coverHidden || _lastPlaceX != x || _lastPlaceY != y || _lastPlaceH != height ||
-            previousWidth <= 0 || previousWidth == width || (_islandAnimating && !_islandResizeOnly))
-        {
-            PlaceOnScreen(screen, expanded: true);
-            return;
-        }
-
-        StopIslandAnimation();
-        _islandResizeOnly = true;
-        _islandShowContent = true;
-        _islandStartGrowth = 0;
-        _islandStartOpacity = 1;
-        _islandFromX = _islandToX = x;
-        _islandFromY = _islandToY = y;
-        _islandFromH = _islandToH = height;
-        _islandFromW = previousWidth;
-        _islandToW = width;
-        _islandAnimating = true;
-        HoldWebViews();
-        ApplyDockRect(screen, x, y, Math.Max(previousWidth, width), height, showContent: true);
-        _islandElapsedMs = 0;
-        _islandLastFrame = null;
-        CompositionTarget.Rendering += IslandRendering;
+        PlaceOnScreen(screen, expanded: true);
     }
 
     private void PlaceCollapsed()

@@ -161,7 +161,7 @@
     </Grid>
   </Border>
   <Popup x:Name="DetailPopup" Placement="Top"
-         StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade"
+         StaysOpen="False" AllowsTransparency="True" PopupAnimation="None"
          VerticalOffset="-4">
     <Border x:Name="DetailCard" Background="#FFF4F6F9" BorderBrush="#FFCCD3DE"
             BorderThickness="1" Padding="12" CornerRadius="16" Width="480" SnapsToDevicePixels="True">
