@@ -367,7 +367,8 @@ public partial class MainWindow : Window
         try
         {
             InstallKeyboardHook();
-            InstallMouseHook();
+            if (_expanded)
+                InstallMouseHook();
             SyncEdgeTimerInterval();
             _edgeTimer.Start();
             _syncTimer.Start();

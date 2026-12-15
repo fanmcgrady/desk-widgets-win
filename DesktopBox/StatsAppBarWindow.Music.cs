@@ -183,7 +183,8 @@ public partial class StatsAppBarWindow
         if (generation != _musicGeneration || revision != _musicRevision)
             return;
 
-        _legacyRefreshAt = DateTimeOffset.UtcNow.AddSeconds(3);
+        // 现代播放器走会话变化事件。这里只补旧版 Media Player，没在播时不必 3 秒扫一次进程。
+        _legacyRefreshAt = DateTimeOffset.UtcNow.AddSeconds(15);
         if (legacy is not { } playback)
         {
             ShowMusic(false);

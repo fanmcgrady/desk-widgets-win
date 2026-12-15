@@ -300,6 +300,7 @@ public partial class MainWindow
     private void Expand(bool keyboard = false, bool activate = true)
     {
         _expanded = true;
+        InstallMouseHook();
         _edgeLeaveSince = null;
         AnimateDock(expanded: true, keyboard);
         Topmost = true;
@@ -377,7 +378,6 @@ public partial class MainWindow
         _hwndSource?.AddHook(WndProc);
 
         InstallKeyboardHook();
-        InstallMouseHook();
         UpdateTrayHotkeyTip();
     }
 
@@ -1027,6 +1027,7 @@ public partial class MainWindow
     {
         FlushNoteSave();
         UnregisterTabHotkeys();
+        UninstallMouseHook();
         _expanded = false;
         _pinned = false;
         _inputFocused = false;
