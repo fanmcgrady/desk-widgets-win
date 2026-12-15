@@ -31,6 +31,7 @@ internal sealed class ExplorerBrowserHost : HwndHost
     private int _lastViewW = -1;
     private int _lastViewH = -1;
     private int _lastColumnsW = -1;
+    private bool _positioning;
     private bool _recreating;
     private string? _pendingNavigate;
 
@@ -757,7 +758,7 @@ internal sealed class ExplorerBrowserHost : HwndHost
     {
         // 先让 WPF 把宿主 Static 摆到正确的设备像素大小
         base.OnWindowPositionChanged(rcBoundingBox);
-        if (_hwndHost == IntPtr.Zero)
+        if (_positioning || _hwndHost == IntPtr.Zero)
             return;
 
         // DefView/ListView 必须等于宿主客户区。若再乘 DpiScale 会大一倍：
@@ -768,34 +769,41 @@ internal sealed class ExplorerBrowserHost : HwndHost
         if (w < 8 || h < 8)
             return;
 
-        var sizeChanged = w != _lastViewW || h != _lastViewH;
-        if (sizeChanged && _hwndView != IntPtr.Zero)
+        // SetWindowPos 会同步再进这里。尺寸必须先记下，否则同一尺寸会一直递归，直到 comctl32 栈溢出。
+        _positioning = true;
+        try
         {
-            ShellNative.SetWindowPos(
-                _hwndView,
-                IntPtr.Zero,
-                0, 0, w, h,
-                ShellNative.SwpNozorder | ShellNative.SwpNoactivate);
-
-            var listView = FindDescendantByClass(_hwndView, "SysListView32");
-            if (listView != IntPtr.Zero)
+            if ((w != _lastViewW || h != _lastViewH) && _hwndView != IntPtr.Zero)
             {
+                _lastViewW = w;
+                _lastViewH = h;
                 ShellNative.SetWindowPos(
-                    listView,
+                    _hwndView,
                     IntPtr.Zero,
                     0, 0, w, h,
                     ShellNative.SwpNozorder | ShellNative.SwpNoactivate);
+
+                var listView = FindDescendantByClass(_hwndView, "SysListView32");
+                if (listView != IntPtr.Zero)
+                {
+                    ShellNative.SetWindowPos(
+                        listView,
+                        IntPtr.Zero,
+                        0, 0, w, h,
+                        ShellNative.SwpNozorder | ShellNative.SwpNoactivate);
+                }
             }
 
-            _lastViewW = w;
-            _lastViewH = h;
+            if (_shellView is not null && w != _lastColumnsW)
+            {
+                _lastColumnsW = w;
+                ApplyDetailsColumns(_shellView, w);
+                ApplyEvenListViewColumns(_hwndView, w);
+            }
         }
-
-        if (_shellView is not null && w != _lastColumnsW)
+        finally
         {
-            ApplyDetailsColumns(_shellView, w);
-            ApplyEvenListViewColumns(_hwndView, w);
-            _lastColumnsW = w;
+            _positioning = false;
         }
     }
 
