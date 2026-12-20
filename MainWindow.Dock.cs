@@ -160,7 +160,7 @@ public partial class MainWindow
 
     private static WinForms.Screen PickDefaultDockScreen()
     {
-        // 始终停在 Windows 主屏幕右侧，不跟扩展屏
+        // 始终停在 Windows 主屏幕左侧，不跟扩展屏
         foreach (var s in WinForms.Screen.AllScreens)
         {
             if (s.Primary) return s;
@@ -199,20 +199,6 @@ public partial class MainWindow
         return 1.0;
     }
 
-    private static WinForms.Screen? ScreenNearLeftEdge(DrawingPoint mouse)
-    {
-        foreach (var s in WinForms.Screen.AllScreens)
-        {
-            var scale = DpiScale(s);
-            var hit = Math.Max(6, (int)Math.Ceiling(EdgeHitDip * scale));
-            var wa = s.WorkingArea;
-            if (mouse.X >= wa.Left - 2 && mouse.X <= wa.Left + hit
-                && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom)
-                return s;
-        }
-        return null;
-    }
-
     private void EnsureHwnd()
     {
         var helper = new WindowInteropHelper(this);
@@ -220,33 +206,19 @@ public partial class MainWindow
             helper.EnsureHandle();
     }
 
-    private double ActivePanelWidthDip => _tab switch
+    private double PanelWidthForScreen(double workWidthDip)
     {
-        TabMode.Cyber or TabMode.Read => WideReadingWidthDip(),
-        // 邮件 / 大模型 / 文件整页加宽；笔记可选手动加宽
-        TabMode.Mail => PanelWidthMailDip,
-        TabMode.Agent => PanelWidthMailDip,
-        TabMode.Note when _noteWide => PanelWidthMailDip,
-        TabMode.File => PanelWidthFileDip,
-        _ => PanelWidthDip,
-    };
-
-    /// <summary>网安 / 读书：从左缘向右铺满当前屏工作区。</summary>
-    private double WideReadingWidthDip()
-    {
-        var screen = ResolveScreen(_dockScreen)
-                     ?? WinForms.Screen.PrimaryScreen
-                     ?? PickDefaultDockScreen();
-        return Math.Max(PanelWidthMailDip, screen.WorkingArea.Width / DpiScale(screen));
-    }
-
-    private double CapPanelWidthDip(WinForms.Screen screen, double dipW)
-    {
-        // 网安/读书允许满屏；其它页签仍限制约 55%，避免占满笔记本
         if (_tab is TabMode.Cyber or TabMode.Read)
-            return dipW;
-        var maxDip = screen.WorkingArea.Width / DpiScale(screen) * 0.55;
-        return dipW > maxDip ? Math.Max(PanelWidthDip, maxDip) : dipW;
+            return Math.Max(PanelWidthMailDip, workWidthDip);
+
+        var preferred = _tab switch
+        {
+            TabMode.Mail or TabMode.Agent => PanelWidthMailDip,
+            TabMode.Note when _noteWide => PanelWidthMailDip,
+            TabMode.File => PanelWidthFileDip,
+            _ => PanelWidthDip,
+        };
+        return Math.Min(preferred, Math.Max(PanelWidthDip, workWidthDip * 0.55));
     }
 
     private void PlaceExpanded()
@@ -254,15 +226,13 @@ public partial class MainWindow
         var screen = ResolveScreen(_dockScreen)
                      ?? WinForms.Screen.PrimaryScreen
                      ?? PickDefaultDockScreen();
-        MeasureDockRect(screen, true, out _, out _, out var width, out _);
         var previousWidth = _lastPlaceW;
-        if (!_pinned && previousWidth > width + 40 &&
-            !IsPointNearExpandedPanel(WinForms.Control.MousePosition, includeEdgeHit: true))
+        PlaceOnScreen(screen, expanded: true);
+        if (!_pinned && previousWidth > _lastPlaceW + 40 &&
+            !IsPointNearExpandedPanel(WinForms.Control.MousePosition))
         {
             _dock.BeginAwaitEnter();
         }
-
-        PlaceOnScreen(screen, expanded: true);
     }
 
     private void PlaceCollapsed()
@@ -308,7 +278,6 @@ public partial class MainWindow
             return;
         }
         ExpandFromTray(keyboard: true);
-        ScheduleShellFocusReclaim();
     }
 
     /// <summary>
@@ -423,7 +392,7 @@ public partial class MainWindow
                 {
                     var info = Marshal.PtrToStructure<MsLlHookStruct>(lParam);
                     var pt = new DrawingPoint(info.Pt.X, info.Pt.Y);
-                    if (!IsPointOverExpandedPanel(pt))
+                    if (!IsPointInsideDock(pt))
                     {
                         _ = Dispatcher.BeginInvoke(() =>
                         {
@@ -484,23 +453,7 @@ public partial class MainWindow
         return false;
     }
 
-    private bool IsMouseOverOurPanel()
-    {
-        try
-        {
-            var screen = ResolveScreen(_dockScreen)
-                         ?? WinForms.Screen.PrimaryScreen
-                         ?? PickDefaultDockScreen();
-            var scale = DpiScale(screen);
-            var dipW = CapPanelWidthDip(screen, ActivePanelWidthDip);
-            var widthPx = Math.Max(1, (int)Math.Round(dipW * scale));
-            var wa = screen.WorkingArea;
-            var mouse = WinForms.Control.MousePosition;
-            return mouse.X >= wa.Left && mouse.X <= wa.Left + widthPx
-                   && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom;
-        }
-        catch { return false; }
-    }
+    private bool IsMouseOverOurPanel() => IsPointInsideDock(WinForms.Control.MousePosition);
 
     /// <summary>
     /// 键盘钩子约定：
@@ -553,10 +506,12 @@ public partial class MainWindow
                 }
             }
 
-            var ourFg = _expanded && IsOurWindowForeground();
-            var isShift = IsShiftVk(info.VkCode);
-
-            if (down && ourFg && !isShift && TryHandleInAppHotkeyFromHook(info.VkCode))
+            // 普通输入和按键释放不需要查询前台窗口、光标位置或修饰键。
+            var checkShortcut = down && _expanded && info.VkCode is
+                VkF1 or VkEscape or VkLeft or VkRight or VkUp or VkDown or VkSpace or VkD
+                or (>= 0x31 and <= 0x37) or (>= 0x61 and <= 0x67);
+            var ourFg = checkShortcut && IsOurWindowForeground();
+            if (ourFg && TryHandleInAppHotkeyFromHook(info.VkCode))
                 return (IntPtr)1;
 
             // 展开中但前台判定失败（文件搜索切走焦点等）：Esc 仍收起。
@@ -628,9 +583,6 @@ public partial class MainWindow
         if (IsShiftDown()) return false;
         return true;
     }
-
-    private static bool IsShiftVk(uint vk) =>
-        vk is VkShift or VkLShift or VkRShift;
 
     private static bool IsAltDown() =>
         (GetAsyncKeyState((int)VkMenu) & 0x8000) != 0
@@ -708,22 +660,19 @@ public partial class MainWindow
         }
 
         // Alt+1..7：优先 RegisterHotKey（展开且前台）；未注册时钩子兜底。小键盘热键未登记，仍走钩子。
-        if (!altDown || ctrlDown || shiftDown) return false;
-        var numpad = vk is 0x61 or 0x62 or 0x63 or 0x64 or 0x65 or 0x66 or 0x67;
-        if (_tabHotkeysRegistered && !numpad) return false;
+        if (!altDown || ctrlDown || shiftDown || !IsActive) return false;
         var digit = vk switch
         {
-            0x31 or 0x61 => 1,
-            0x32 or 0x62 => 2,
-            0x33 or 0x63 => 3,
-            0x34 or 0x64 => 4,
-            0x35 or 0x65 => 5,
-            0x36 or 0x66 => 6,
-            0x37 or 0x67 => 7,
+            >= 0x31 and <= 0x37 => (int)vk - 0x30,
+            >= 0x61 and <= 0x67 => (int)vk - 0x60,
             _ => 0,
         };
-        if (digit == 0) return false;
-        _ = Dispatcher.BeginInvoke(() => TrySwitchTabByNumber(digit));
+        if (digit == 0 || (vk < 0x60 && (_registeredTabHotkeys & (1 << digit)) != 0))
+            return false;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_expanded && IsActive) TrySwitchTabByNumber(digit);
+        });
         return true;
     }
 
@@ -753,33 +702,9 @@ public partial class MainWindow
         _tray.Text = string.Join(" · ", parts);
     }
 
-    /// <summary>全局：Ctrl+空格，展开侧栏并切到大模型输入框。</summary>
-    private void FocusAgentInputFromHotkey()
-    {
-        _agentFocusRequestedUtc = DateTime.UtcNow;
-        if (!_expanded) ExpandFromTray();
-        else
-        {
-            Activate();
-            Topmost = true;
-        }
-        InvokeTabClick(TabAgent_Click);
-        FocusAgentInputSoon();
-    }
+    private void FocusAgentInputFromHotkey() => OpenInputTab(TabMode.Agent, wake: true);
 
-    /// <summary>全局：Alt+空格，展开侧栏并切到文件搜索框。</summary>
-    private void FocusFileSearchFromHotkey()
-    {
-        _fileFocusRequestedUtc = DateTime.UtcNow;
-        if (!_expanded) ExpandFromTray();
-        else
-        {
-            Activate();
-            Topmost = true;
-        }
-        InvokeTabClick(TabFile_Click);
-        FocusFileSearchSoon();
-    }
+    private void FocusFileSearchFromHotkey() => OpenInputTab(TabMode.File, wake: true);
 
     private bool ShouldKeepAgentInputFocus() =>
         _expanded
@@ -808,6 +733,11 @@ public partial class MainWindow
             _fileFocusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
             _fileFocusTimer.Tick += (_, _) =>
             {
+                if (!ShouldKeepFileInputFocus())
+                {
+                    _fileFocusTimer.Stop();
+                    return;
+                }
                 // Alt 还按着时焦点经常粘不住，松手后再放
                 if (IsAltDown())
                 {
@@ -866,7 +796,7 @@ public partial class MainWindow
             _agentFocusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _agentFocusTimer.Tick += (_, _) =>
             {
-                if (AgentInput.IsKeyboardFocused || --_agentFocusTicks <= 0)
+                if (!ShouldKeepAgentInputFocus() || AgentInput.IsKeyboardFocused || --_agentFocusTicks <= 0)
                 {
                     _agentFocusTimer?.Stop();
                     return;
@@ -986,12 +916,8 @@ public partial class MainWindow
             var digit = id - HotkeyIdTabBase;
             Dispatcher.BeginInvoke(() =>
             {
-                if (!_expanded) ExpandFromTray(keyboard: true);
-                else
-                {
-                    Activate();
-                    Topmost = true;
-                }
+                // 已收起或切到其他程序时，丢弃队列中残留的 WM_HOTKEY。
+                if (!_expanded || !IsActive || (_registeredTabHotkeys & (1 << digit)) == 0) return;
                 TrySwitchTabByNumber(digit);
                 ScheduleShellFocusReclaim();
             });
@@ -1005,6 +931,9 @@ public partial class MainWindow
         UnregisterTabHotkeys();
         UninstallMouseHook();
         _expanded = false;
+        _agentFocusTimer?.Stop();
+        _fileFocusTimer?.Stop();
+        _agentFocusRequestedUtc = _fileFocusRequestedUtc = DateTime.MinValue;
         _pinned = false;
         _inputFocused = false;
         UpdatePinButton();
@@ -1016,12 +945,12 @@ public partial class MainWindow
     }
 
     /// <summary>收起/贴边/展开探测间隔。</summary>
-    private void SyncEdgeTimerInterval()
+    private void SyncEdgeTimerInterval(bool? nearEdge = null)
     {
         int ms;
         if (!_expanded)
         {
-            ms = ScreenForEdgeWake(WinForms.Control.MousePosition) != null
+            ms = (nearEdge ?? _wakeEdge.Contains(WinForms.Control.MousePosition))
                 ? DesktopBox.Services.PowerBudget.EdgeNearMs
                 : DesktopBox.Services.PowerBudget.EdgeIdleMs;
         }
@@ -1039,31 +968,31 @@ public partial class MainWindow
     /// <summary>仅在侧栏展开且前台时注册，避免全局抢走其它程序的 Alt+数字。</summary>
     private void RegisterTabHotkeys()
     {
-        if (_tabHotkeysRegistered || !_expanded) return;
+        if (!_expanded || !IsActive) return;
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
-        var ok = true;
         for (var i = 1; i <= 7; i++)
         {
+            if ((_registeredTabHotkeys & (1 << i)) != 0) continue;
             var id = HotkeyIdTabBase + i;
             var vk = (uint)(0x30 + i); // '1'..'7'
-            if (!RegisterHotKey(hwnd, id, ModAlt | ModNoRepeat, vk)
-                && !RegisterHotKey(hwnd, id, ModAlt, vk))
-                ok = false;
+            if (RegisterHotKey(hwnd, id, ModAlt | ModNoRepeat, vk)
+                || RegisterHotKey(hwnd, id, ModAlt, vk))
+                _registeredTabHotkeys |= 1 << i;
         }
-        _tabHotkeysRegistered = ok;
     }
 
     private void UnregisterTabHotkeys()
     {
-        if (!_tabHotkeysRegistered) return;
+        if (_registeredTabHotkeys == 0) return;
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
         {
             for (var i = 1; i <= 7; i++)
-                UnregisterHotKey(hwnd, HotkeyIdTabBase + i);
+                if ((_registeredTabHotkeys & (1 << i)) != 0)
+                    UnregisterHotKey(hwnd, HotkeyIdTabBase + i);
         }
-        _tabHotkeysRegistered = false;
+        _registeredTabHotkeys = 0;
     }
 
     private void BtnPin_Click(object sender, RoutedEventArgs e)
@@ -1101,24 +1030,11 @@ public partial class MainWindow
             : "钉子：固定展开、不自动收起（F1）";
     }
 
-    private WinForms.Screen? ScreenForEdgeWake(DrawingPoint mouse)
-    {
-        var edge = ScreenNearLeftEdge(mouse);
-        if (edge != null)
-            return edge;
-        if (_expanded || _lastPlaceW <= 0 || _lastPlaceH <= 0 || _lastPlaceX == int.MinValue)
-            return null;
-        if (mouse.X < _lastPlaceX || mouse.X > _lastPlaceX + _lastPlaceW)
-            return null;
-        if (mouse.Y < _lastPlaceY || mouse.Y > _lastPlaceY + _lastPlaceH)
-            return null;
-        return ResolveScreen(_dockScreen) ?? WinForms.Screen.PrimaryScreen;
-    }
+    // 随主屏定位更新，避免每次轮询都枚举屏幕、查询 DPI。
+    private System.Drawing.Rectangle _wakeEdge;
 
     private bool IsPointOverIndicator(DrawingPoint mouse) =>
-        !_expanded && !_islandAnimating && _lastPlaceW > 0 && _lastPlaceH > 0 &&
-        mouse.X >= _lastPlaceX && mouse.X < _lastPlaceX + _lastPlaceW &&
-        mouse.Y >= _lastPlaceY && mouse.Y < _lastPlaceY + _lastPlaceH;
+        !_expanded && !_islandAnimating && IsPointInsideDock(mouse);
 
     private void PanelShell_MouseEnter(object sender, System.Windows.Input.MouseEventArgs e)
     {
@@ -1140,26 +1056,15 @@ public partial class MainWindow
             return;
         if (HideForFullscreen())
             return;
-        SyncEdgeTimerInterval();
         var mouse = WinForms.Control.MousePosition; // 物理像素
         var dockLocked = IsDockLocked();
 
         if (!_expanded)
         {
+            var nearEdge = _wakeEdge.Contains(mouse);
+            SyncEdgeTimerInterval(nearEdge);
             // Esc 刚收起 / 投屏复位：短暂禁止贴边再展开
-            if (dockLocked)
-            {
-                _edgeHoverSince = null;
-                return;
-            }
-            var edgeScreen = ScreenForEdgeWake(mouse);
-            if (edgeScreen == null)
-            {
-                _edgeHoverSince = null;
-                return;
-            }
-            // 只认主屏左缘，扩展屏贴边不把侧栏拉过去
-            if (!edgeScreen.Primary)
+            if (dockLocked || !nearEdge)
             {
                 _edgeHoverSince = null;
                 return;
@@ -1176,7 +1081,6 @@ public partial class MainWindow
             if ((DateTime.UtcNow - _edgeHoverSince.Value).TotalMilliseconds < EdgeExpandDwellMs)
                 return;
 
-            _dockScreen = edgeScreen;
             _dock.ClearAwait();
             _edgeHoverSince = null;
             Expand(activate: false);
@@ -1191,7 +1095,7 @@ public partial class MainWindow
 
         if (_dock.AwaitingEnter)
         {
-            if (IsPointNearExpandedPanel(mouse, includeEdgeHit: true))
+            if (IsPointNearExpandedPanel(mouse))
             {
                 _dock.ClearAwait();
             }
@@ -1206,7 +1110,7 @@ public partial class MainWindow
 
         // 搜索框等仍记着焦点时，窗口已经不在前台就不要再挡住收起
         var editingHere = _inputFocused && IsOurWindowForeground();
-        if (editingHere || IsPointNearExpandedPanel(mouse, includeEdgeHit: true))
+        if (editingHere || IsPointNearExpandedPanel(mouse))
         {
             _edgeLeaveSince = null;
             return;
@@ -1217,28 +1121,13 @@ public partial class MainWindow
             Collapse();
     }
 
-    /// <summary>展开态下，点是否落在侧栏宽度内（物理像素）。</summary>
-    private bool IsPointOverExpandedPanel(DrawingPoint mouse) =>
-        IsPointNearExpandedPanel(mouse, includeEdgeHit: false);
+    // 与 WM_WINDOWPOSCHANGING 使用同一组物理像素坐标。右边和下边属于窗口外。
+    private bool IsPointInsideDock(DrawingPoint mouse) =>
+        _lastPlaceW > 0 && _lastPlaceH > 0 &&
+        mouse.X >= _lastPlaceX && mouse.X < _lastPlaceX + _lastPlaceW &&
+        mouse.Y >= _lastPlaceY && mouse.Y < _lastPlaceY + _lastPlaceH;
 
-    private bool IsPointNearExpandedPanel(DrawingPoint mouse, bool includeEdgeHit)
-    {
-        var screen = ResolveScreen(_dockScreen)
-                     ?? WinForms.Screen.PrimaryScreen
-                     ?? PickDefaultDockScreen();
-        var scale = DpiScale(screen);
-        var dipW = CapPanelWidthDip(screen, ActivePanelWidthDip);
-        var widthPx = Math.Max(1, (int)Math.Round(dipW * scale));
-        var wa = screen.WorkingArea;
-        if (includeEdgeHit)
-        {
-            var hit = Math.Max(6, (int)Math.Ceiling(EdgeHitDip * scale));
-            if (mouse.X >= wa.Left - 2 && mouse.X <= wa.Left + hit
-                && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom)
-                return true;
-        }
-        return mouse.X >= wa.Left && mouse.X <= wa.Left + widthPx
-               && mouse.Y >= wa.Top && mouse.Y <= wa.Bottom;
-    }
+    private bool IsPointNearExpandedPanel(DrawingPoint mouse) =>
+        IsPointInsideDock(mouse) || _wakeEdge.Contains(mouse);
 
 }

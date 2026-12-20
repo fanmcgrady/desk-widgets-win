@@ -72,28 +72,35 @@ public partial class MainWindow
         _ = EnterMailTabAsync();
     }
 
-    private void TabAgent_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (!FlushNoteSave()) return;
-        RefreshNoteChipTitlesIfNeeded();
-        ExitTodoEditMode();
-        _tab = TabMode.Agent;
-        StyleTabs();
-        // 先占住焦点。Alt+5 随后会收回壳层焦点；时间线加载完还会再抢一次。
-        FocusAgentInputSoon();
-        _ = EnterAgentTabAsync();
-    }
+    private void TabAgent_Click(object sender, MouseButtonEventArgs e) => OpenInputTab(TabMode.Agent);
 
-    private void TabFile_Click(object sender, MouseButtonEventArgs e)
+    private void TabFile_Click(object sender, MouseButtonEventArgs e) => OpenInputTab(TabMode.File);
+
+    private void OpenInputTab(TabMode tab, bool wake = false)
     {
-        if (!FlushNoteSave()) return;
+        if (!FlushNoteSave())
+        {
+            if (wake && !_expanded) ExpandFromTray(keyboard: true);
+            return;
+        }
         RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
-        _tab = TabMode.File;
+        // 先切页再展开，避免按上一页的宽度显示一次，随后又中止动画重新定位。
+        _tab = tab;
         StyleTabs();
+        if (wake && !_expanded)
+            ExpandFromTray(keyboard: true);
+
+        if (tab == TabMode.Agent)
+        {
+            FocusAgentInputSoon();
+            _ = EnterAgentTabAsync();
+            return;
+        }
+
+        FocusFileSearchSoon();
         EnsureFencesVisibleForFileTab();
         FenceSettings.ReloadFromDisk();
-        FocusFileSearchSoon();
         _ = RunFileSearchAsync();
     }
 
@@ -572,7 +579,7 @@ public partial class MainWindow
         AgentStatus.Text = "加载时间线…";
         await EnsureAgentTimelineAsync();
         await EnsureAgentWelcomeAsync();
-        if (!AgentInput.IsKeyboardFocused)
+        if (ShouldKeepAgentInputFocus() && !AgentInput.IsKeyboardFocused)
             FocusAgentInputSoon();
     }
 

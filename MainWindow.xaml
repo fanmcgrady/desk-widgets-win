@@ -619,12 +619,14 @@
                   </StackPanel>
                   <!-- HTML / 纯文本二选一叠放，避免 DockPanel 只给最后一个子级铺满 -->
                   <Grid>
-                    <wv2:WebView2 x:Name="MailReadHtml" Visibility="Collapsed"
-                                  DefaultBackgroundColor="#FFFFFFFF">
-                      <wv2:WebView2.CreationProperties>
-                        <wv2:CoreWebView2CreationProperties ProfileName="DeskWidgetsMail" IsInPrivateModeEnabled="True"/>
-                      </wv2:WebView2.CreationProperties>
-                    </wv2:WebView2>
+                    <Grid x:Name="MailWebHost">
+                      <wv2:WebView2 x:Name="MailReadHtml" Visibility="Collapsed"
+                                    DefaultBackgroundColor="#FFFFFFFF">
+                        <wv2:WebView2.CreationProperties>
+                          <wv2:CoreWebView2CreationProperties ProfileName="DeskWidgetsMail" IsInPrivateModeEnabled="True"/>
+                        </wv2:WebView2.CreationProperties>
+                      </wv2:WebView2>
+                    </Grid>
                     <ScrollViewer x:Name="MailReadPlainHost" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                       <TextBox x:Name="MailReadBody" FontSize="13.5" TextWrapping="Wrap"
@@ -863,7 +865,7 @@
                        PreviewKeyDown="AgentInput_PreviewKeyDown"/>
             </Border>
           </DockPanel>
-          <Border Style="{StaticResource WebViewFrame}" Background="{StaticResource Bg}">
+          <Border x:Name="AgentWebHost" Style="{StaticResource WebViewFrame}" Background="{StaticResource Bg}">
             <wv2:WebView2 x:Name="AgentTimeline"
                           Focusable="False"
                           DefaultBackgroundColor="#FFF4F6F9"/>

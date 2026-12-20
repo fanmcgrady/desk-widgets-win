@@ -126,7 +126,7 @@ public partial class MainWindow : Window
     private const uint VkSpace = 0x20;
     private const uint LlKhfInjected = 0x10;
     private const uint LlKhfAltDown = 0x20;
-    private bool _tabHotkeysRegistered;
+    private int _registeredTabHotkeys; // 第 i 位表示 Alt+i 注册成功
     private uint _lastHookFlags;
     private const int WhKeyboardLl = 13;
     private const int WhMouseLl = 14;
@@ -145,8 +145,6 @@ public partial class MainWindow : Window
     private const uint VkRControl = 0xA3;
     private const uint VkMenu = 0x12; // Alt
     private const uint VkShift = 0x10;
-    private const uint VkLShift = 0xA0;
-    private const uint VkRShift = 0xA1;
     private const uint VkF1 = 0x70;
     private const uint VkEscape = 0x1B;
     private const uint VkLeft = 0x25;

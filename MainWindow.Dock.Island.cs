@@ -18,16 +18,15 @@ public partial class MainWindow
     private static readonly SolidColorBrush IslandHitBrush = new(MediaColor.FromArgb(1, 0, 0, 0));
     private readonly SolidColorBrush _islandSurfaceBrush = new();
     private MediaColor _islandPanelTone;
-    private const int IslandOpenMs = 200;
-    private const double IslandCloseFactor = 0.75;
-    private const double IslandKeyFactor = 0.6;
+    private const int IslandOpenMs = 165;
+    private const int IslandCloseMs = 150;
+    private const int IslandKeyboardOpenMs = 100;
+    private const int IslandKeyboardCloseMs = 120;
 
     private readonly RectangleGeometry _islandClip = new();
     private double _islandScale;
     private double _islandGrowth, _islandStartGrowth, _islandStartOpacity;
     private bool _islandAnimating;
-    private bool _webHeld;
-    private Visibility _cyberVis, _mailVis, _agentVis;
     private bool _islandShowContent;
     private bool _islandKeyboard;
     private double _islandElapsedMs;
@@ -43,7 +42,7 @@ public partial class MainWindow
         x = wa.Left;
         if (expanded)
         {
-            var dipW = CapPanelWidthDip(screen, ActivePanelWidthDip);
+            var dipW = PanelWidthForScreen(wa.Width / scale);
             widthPx = Math.Max(1, (int)Math.Round(dipW * scale));
             y = wa.Top;
             heightPx = Math.Max(1, wa.Height);
@@ -59,9 +58,13 @@ public partial class MainWindow
     {
         EnsureHwnd();
         var hwnd = new WindowInteropHelper(this).Handle;
-        var wpfScale = WpfDeviceScale(DpiScale(screen));
+        var scale = DpiScale(screen);
+        var wpfScale = WpfDeviceScale(scale);
         var dipW = widthPx / wpfScale;
         var dipH = heightPx / wpfScale;
+        var wa = screen.WorkingArea;
+        var hit = Math.Max(6, (int)Math.Ceiling(EdgeHitDip * scale));
+        _wakeEdge = new System.Drawing.Rectangle(wa.Left - 2, wa.Top, hit + 3, wa.Height);
 
         _dockScreen = screen;
         _lastPlaceX = x;
@@ -82,8 +85,8 @@ public partial class MainWindow
         if (_islandAnimating)
         {
             _islandScale = WpfDeviceScale(wpfScale);
-            SetIslandClip(_islandStartGrowth);
             PanelBody.Opacity = _islandStartOpacity;
+            SetIslandClip(_islandStartGrowth);
         }
         FinishDockVisibility();
     }
@@ -91,6 +94,8 @@ public partial class MainWindow
     private void SetIslandChrome(bool showContent)
     {
         PanelBody.Visibility = showContent ? Visibility.Visible : Visibility.Collapsed;
+        if (!_islandAnimating)
+            SetWebHostsVisibility(Visibility.Visible);
         PanelBody.Opacity = 1;
         PanelRevealOffset.X = 0;
         if (!_islandAnimating)
@@ -129,21 +134,22 @@ public partial class MainWindow
 
     private void PlaceOnScreen(WinForms.Screen screen, bool expanded)
     {
-        StopIslandAnimation();
         MeasureDockRect(screen, expanded, out var x, out var y, out var widthPx, out var heightPx);
         var wpfScale = WpfDeviceScale(DpiScale(screen));
         var dipW = widthPx / wpfScale;
         if (x == _lastPlaceX && y == _lastPlaceY && widthPx == _lastPlaceW && heightPx == _lastPlaceH
             && Math.Abs(Width - dipW) < 0.5)
         {
+            // 邮件等异步内容可能在展开中请求再次定位，尺寸没变就让当前动画继续。
+            if (_islandAnimating && expanded && _islandShowContent) return;
+            StopIslandAnimation();
             SetIslandChrome(expanded);
-            ReleaseWebViews();
             FinishDockVisibility();
             return;
         }
 
+        StopIslandAnimation();
         ApplyDockRect(screen, x, y, widthPx, heightPx, expanded);
-        ReleaseWebViews();
     }
 
     private void AnimateDock(bool expanded, bool keyboard = false)
@@ -162,22 +168,22 @@ public partial class MainWindow
         var currentRect = (_lastPlaceX, _lastPlaceY, _lastPlaceW, _lastPlaceH);
         var expandedRect = (_islandToX, _islandToY, _islandToW, _islandToH);
         var targetRect = expanded ? expandedRect : (_islandFromX, _islandFromY, _islandFromW, _islandFromH);
-        if (_coverHidden || (!wasAnimating && currentRect == targetRect))
+        if (_coverHidden || !SystemParameters.ClientAreaAnimation || (!wasAnimating && currentRect == targetRect))
         {
             ApplyDockRect(screen, targetRect.Item1, targetRect.Item2, targetRect.Item3, targetRect.Item4, expanded);
-            ReleaseWebViews();
             return;
         }
 
         // 窗口先停在展开尺寸。表面用裁剪从指示条长出来，内容按最终大小排好，只改透明度。
         // 网页是独立窗口，裁剪裁不到，动画期间先藏起来。
         _islandAnimating = true;
-        HoldWebViews();
-        if (wasAnimating && currentRect == expandedRect)
+        SetWebHostsVisibility(Visibility.Hidden);
+        if (currentRect == expandedRect)
         {
+            _islandScale = WpfDeviceScale(DpiScale(screen));
             SetIslandChrome(showContent: true);
-            SetIslandClip(_islandStartGrowth);
             PanelBody.Opacity = _islandStartOpacity;
+            SetIslandClip(_islandStartGrowth);
         }
         else
         {
@@ -198,9 +204,13 @@ public partial class MainWindow
         _islandLastFrame = frame.RenderingTime;
 
         var opening = _islandShowContent;
-        var duration = _islandKeyboard
-            ? IslandOpenMs * IslandKeyFactor
-            : opening ? IslandOpenMs : IslandOpenMs * IslandCloseFactor;
+        var duration = (opening, _islandKeyboard) switch
+        {
+            (true, true) => IslandKeyboardOpenMs,
+            (true, false) => IslandOpenMs,
+            (false, true) => IslandKeyboardCloseMs,
+            _ => IslandCloseMs,
+        };
         var t = _islandElapsedMs / duration;
         if (t >= 1)
         {
@@ -217,7 +227,7 @@ public partial class MainWindow
             ? IslandBezier(0.26, 0.35, 0.24, 1, t)
             : IslandBezier(0.35, 0.12, 0.3, 1, IslandSpan(t, 0.06, 1));
         var opacityProgress = opening
-            ? IslandBezier(0.22, 0.8, 0.28, 1, IslandSpan(t, 0.18, 0.86))
+            ? IslandBezier(0.22, 0.8, 0.28, 1, IslandSpan(t, 0.10, 0.82))
             : IslandBezier(0.22, 0.8, 0.28, 1, IslandSpan(t, 0, 0.42));
         var target = opening ? 1.0 : 0.0;
         var grown = _islandStartGrowth + (target - _islandStartGrowth) * growthProgress;
@@ -225,27 +235,13 @@ public partial class MainWindow
         SetIslandClip(grown);
     }
 
-    private void HoldWebViews()
+    // 只隐藏容器并保留布局。异步加载可以随时更新子控件，动画结束时无需回写过期的可见性。
+    private void SetWebHostsVisibility(Visibility visibility)
     {
-        if (_webHeld) return;
-        _webHeld = true;
-        _cyberVis = _cyberWeb?.Visibility ?? Visibility.Collapsed;
-        _mailVis = MailReadHtml.Visibility;
-        _agentVis = AgentTimeline.Visibility;
-        if (_cyberWeb is { } cyber)
-            cyber.Visibility = Visibility.Collapsed;
-        MailReadHtml.Visibility = Visibility.Collapsed;
-        AgentTimeline.Visibility = Visibility.Collapsed;
-    }
-
-    private void ReleaseWebViews()
-    {
-        if (!_webHeld) return;
-        _webHeld = false;
-        if (_cyberWeb is { } cyber)
-            cyber.Visibility = _cyberVis;
-        MailReadHtml.Visibility = _mailVis;
-        AgentTimeline.Visibility = _agentVis;
+        CyberNewsWebHost.Visibility = visibility;
+        WereadWebHost.Visibility = visibility;
+        MailWebHost.Visibility = visibility;
+        AgentWebHost.Visibility = visibility;
     }
 
     private void SetIslandClip(double grown)
