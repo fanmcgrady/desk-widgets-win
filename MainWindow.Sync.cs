@@ -31,6 +31,7 @@ public partial class MainWindow
     // ----- Microsoft sync -----
     private void UpdateSyncHint()
     {
+        _syncTimer.IsEnabled = !_powerSuspended && !_allowClose && _sync.HasClientId;
         if (!_sync.HasClientId)
         {
             SyncHint.Text = "未配置微软同步：托盘 → 打开同步配置";
@@ -103,6 +104,7 @@ public partial class MainWindow
         _sync.ReloadConfig();
         if (!_sync.HasClientId)
         {
+            UpdateSyncHint();
             if (showErrors) OpenSyncConfig();
             return;
         }
@@ -113,8 +115,11 @@ public partial class MainWindow
         {
             await _sync.SignInAsync();
             await _sync.SyncAsync();
-            RebuildCalendar();
-            if (_tab == TabMode.Todo) ReloadTodos();
+            if (_tab == TabMode.Todo)
+            {
+                RebuildCalendar();
+                ReloadTodos();
+            }
             SyncHint.Text = showErrors
                 ? $"同步完成 · {_sync.AccountLabel} · {DateTime.Now:HH:mm:ss}"
                 : SyncHint.Text;
@@ -136,9 +141,11 @@ public partial class MainWindow
     private void ScheduleTodoSync()
     {
         if (!_sync.HasClientId) return;
-        _todoSyncDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
-        _todoSyncDebounce.Tick -= TodoSyncDebounce_Tick;
-        _todoSyncDebounce.Tick += TodoSyncDebounce_Tick;
+        if (_todoSyncDebounce == null)
+        {
+            _todoSyncDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            _todoSyncDebounce.Tick += TodoSyncDebounce_Tick;
+        }
         _todoSyncDebounce.Stop();
         _todoSyncDebounce.Start();
     }
@@ -156,11 +163,11 @@ public partial class MainWindow
         UpdateSyncHint();
         try
         {
-            if (await _sync.TrySyncSilentAsync())
+            if (await _sync.TrySyncSilentAsync() && _tab == TabMode.Todo)
             {
                 RebuildCalendar();
                 // 勾选后几秒内不要整表刷新，避免同步结果闪回「未完成」
-                if (_tab == TabMode.Todo && DateTime.UtcNow >= _todoToggleGuardUtc)
+                if (DateTime.UtcNow >= _todoToggleGuardUtc)
                     ReloadTodos();
             }
         }

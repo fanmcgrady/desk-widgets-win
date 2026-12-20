@@ -34,7 +34,7 @@ internal sealed class SystemStatsService : IDisposable
         if (_started) return;
         _started = true;
         _suspended = false;
-        _timer.Interval = PowerBudget.StatsInterval;
+        AlignNextSample();
         CursorUsageService.Updated -= OnCursorUsageUpdated;
         CursorUsageService.Updated += OnCursorUsageUpdated;
         CodexUsageService.Updated -= OnCodexUsageUpdated;
@@ -68,7 +68,7 @@ internal sealed class SystemStatsService : IDisposable
         if (!_started)
             return;
         _suspended = false;
-        _timer.Interval = PowerBudget.StatsInterval;
+        AlignNextSample();
         _timer.Start();
         PublishSample();
         _ = CodexUsageService.PeekAndRefresh();
@@ -99,9 +99,16 @@ internal sealed class SystemStatsService : IDisposable
             _dispatcher.BeginInvoke(PublishSample);
     }
 
+    private void AlignNextSample()
+    {
+        var period = (long)PowerBudget.StatsInterval.TotalMilliseconds;
+        _timer.Interval = TimeSpan.FromMilliseconds(period - Environment.TickCount64 % period);
+    }
+
     private void Tick()
     {
         if (_suspended || !_started) return;
+        AlignNextSample();
         try
         {
             _ = CursorUsageService.PeekAndRefresh();

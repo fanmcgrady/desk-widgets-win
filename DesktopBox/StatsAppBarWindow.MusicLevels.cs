@@ -12,19 +12,14 @@ public partial class StatsAppBarWindow
     private ScaleTransform[]? _musicBarScales;
     private readonly double[] _musicBarLevels = new double[SpectrumBands.Count];
     private readonly double[] _musicBarTargets = new double[SpectrumBands.Count];
-    private TimeSpan? _lastMusicRender;
-    private double _musicBarPixelStep;
-    private bool _musicBarsRendering;
+    private long _lastMusicTick;
 
     private void SetMusicLevelSource(string? source)
     {
         if (string.Equals(_musicLevelSource, source, StringComparison.OrdinalIgnoreCase))
             return;
 
-        _musicLevelClock?.Stop();
-        StopMusicBarRendering();
-        _musicLevelMonitor?.Stop();
-        _musicLevelMonitor = null;
+        StopMusicSampling();
         Array.Clear(_musicBarLevels);
         Array.Clear(_musicBarTargets);
         if (_musicBarScales is not null)
@@ -41,66 +36,52 @@ public partial class StatsAppBarWindow
             for (var i = 0; i < _musicBarScales.Length; i++)
                 MusicLevelBars.Children[i].RenderTransform = _musicBarScales[i] = new ScaleTransform(1, .16);
             _musicLevelClock = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(33) };
-            _musicLevelClock.Tick += (_, _) => ReadMusicBarTargets();
+            _musicLevelClock.Tick += (_, _) => UpdateMusicBars();
+            MusicLevelBars.IsVisibleChanged += (_, _) => SyncMusicSampling();
         }
-        _musicLevelMonitor = new PlayerLevelMonitor(source);
-        _musicLevelClock.Start();
+        SyncMusicSampling();
     }
 
-    private void ReadMusicBarTargets()
+    private void StopMusicSampling()
     {
-        _musicLevelMonitor?.Read(_musicBarTargets);
-        if (_musicBarsRendering || !MusicLevelBars.IsVisible)
-            return;
-
-        _musicBarPixelStep = .5 / (MusicLevelBars.Height * VisualTreeHelper.GetDpi(MusicLevelBars).DpiScaleY);
-        for (var i = 0; i < SpectrumBands.Count; i++)
-        {
-            if (Math.Abs(_musicBarScales![i].ScaleY - (.16 + .84 * _musicBarTargets[i])) < _musicBarPixelStep)
-                continue;
-            _musicBarsRendering = true;
-            CompositionTarget.Rendering += RenderMusicBars;
-            break;
-        }
+        _musicLevelClock?.Stop();
+        _musicLevelMonitor?.Stop();
+        _musicLevelMonitor = null;
+        _lastMusicTick = 0;
     }
 
-    private void RenderMusicBars(object? sender, EventArgs e)
+    private void SyncMusicSampling()
     {
-        if (!MusicLevelBars.IsVisible || e is not RenderingEventArgs frame)
+        if (!MusicLevelBars.IsVisible || string.IsNullOrWhiteSpace(_musicLevelSource))
         {
-            StopMusicBarRendering();
+            StopMusicSampling();
             return;
         }
-        if (_lastMusicRender == frame.RenderingTime)
-            return;
-        var elapsed = _lastMusicRender is { } last ? (frame.RenderingTime - last).TotalSeconds : 1.0 / 60;
-        _lastMusicRender = frame.RenderingTime;
+        _musicLevelMonitor ??= new PlayerLevelMonitor(_musicLevelSource);
+        _musicLevelClock!.Start();
+    }
 
+    // 与采样共用一个时钟，避免高刷新率显示器上逐帧唤醒 WPF。
+    private void UpdateMusicBars()
+    {
+        if (_musicLevelMonitor == null || !MusicLevelBars.IsVisible) return;
+        _musicLevelMonitor.Read(_musicBarTargets);
+        var now = Environment.TickCount64;
+        var elapsed = _lastMusicTick == 0 ? .033 : (now - _lastMusicTick) / 1000.0;
+        _lastMusicTick = now;
+        var pixelStep = .5 / (MusicLevelBars.Height * VisualTreeHelper.GetDpi(MusicLevelBars).DpiScaleY);
         var rising = 1 - Math.Exp(-Math.Clamp(elapsed, 0, .1) / .043);
         var falling = 1 - Math.Exp(-Math.Clamp(elapsed, 0, .1) / .135);
-        var moving = false;
         for (var i = 0; i < SpectrumBands.Count; i++)
         {
             var target = _musicBarTargets[i];
             var level = _musicBarLevels[i];
             level += (target - level) * (target > level ? rising : falling);
-            var settled = Math.Abs(target - level) * .84 < _musicBarPixelStep / 2;
+            var settled = Math.Abs(target - level) * .84 < pixelStep / 2;
             _musicBarLevels[i] = settled ? target : level;
-            moving |= !settled;
             var height = .16 + .84 * _musicBarLevels[i];
-            if (Math.Abs(_musicBarScales![i].ScaleY - height) >= _musicBarPixelStep)
+            if (Math.Abs(_musicBarScales![i].ScaleY - height) >= pixelStep)
                 _musicBarScales[i].ScaleY = height;
         }
-        if (!moving)
-            StopMusicBarRendering();
-    }
-
-    private void StopMusicBarRendering()
-    {
-        if (!_musicBarsRendering)
-            return;
-        CompositionTarget.Rendering -= RenderMusicBars;
-        _musicBarsRendering = false;
-        _lastMusicRender = null;
     }
 }

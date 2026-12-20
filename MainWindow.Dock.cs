@@ -933,6 +933,7 @@ public partial class MainWindow
         _expanded = false;
         _agentFocusTimer?.Stop();
         _fileFocusTimer?.Stop();
+        _filePickAfterSearch = null;
         _agentFocusRequestedUtc = _fileFocusRequestedUtc = DateTime.MinValue;
         _pinned = false;
         _inputFocused = false;

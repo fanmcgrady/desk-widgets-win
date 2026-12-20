@@ -115,6 +115,7 @@ public partial class MainWindow
             skills,
         });
         _agentWelcomeShown = true;
+        if (!AgentTimeline.IsVisible) _ = SuspendHiddenWebViewAsync(AgentTimeline);
         UpdateAgentStatusLine();
     }
 
@@ -239,6 +240,7 @@ public partial class MainWindow
             if (AgentStatus.Text is "已取消" or "失败") { /* keep */ }
             else UpdateAgentStatusLine();
             PostAgentUi(new { op = "scroll" });
+            if (!AgentTimeline.IsVisible) _ = SuspendHiddenWebViewAsync(AgentTimeline);
         }
     }
 

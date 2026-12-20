@@ -100,7 +100,8 @@ public partial class MainWindow
 
         FocusFileSearchSoon();
         EnsureFencesVisibleForFileTab();
-        FenceSettings.ReloadFromDisk();
+        if (FileFenceExpander is { IsExpanded: true, Content: FenceSettingsPanel settings })
+            settings.ReloadFromDisk();
         _ = RunFileSearchAsync();
     }
 
@@ -124,26 +125,22 @@ public partial class MainWindow
     private bool _fileSearchBusy;
     private bool _fileSearchQueued;
     private string? _filePickAfterSearch;
-    private bool _filePicking;
-    private int _fileSelected = -1;
     private string _fileSearchedText = "";
-    private List<EverythingHit> _fileHits = new();
-    private readonly List<Border> _fileRows = new();
-    private static readonly SolidColorBrush FileFolderIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x00, 0x66, 0xB3));
-    private static readonly SolidColorBrush FileDocIconBrush = FreezeBrush(System.Windows.Media.Color.FromRgb(0x62, 0x69, 0x75));
-    private static readonly System.Windows.Media.FontFamily FileGlyphFont =
-        new("Segoe Fluent Icons, Segoe MDL2 Assets");
+    private IReadOnlyList<EverythingHit> _fileHits = Array.Empty<EverythingHit>();
+
+    private void FileFenceExpander_Expanded(object sender, RoutedEventArgs e)
+    {
+        if (e.OriginalSource != FileFenceExpander) return;
+        if (FileFenceExpander.Content is FenceSettingsPanel settings)
+            settings.ReloadFromDisk();
+        else
+            FileFenceExpander.Content = new FenceSettingsPanel { MaxHeight = 220 };
+    }
 
     private void FileSearchBox_TextChanged(object sender, TextChangedEventArgs e)
     {
-        _filePicking = false;
         _filePickAfterSearch = null;
-        if (_fileSelected >= 0)
-        {
-            var previous = _fileSelected;
-            _fileSelected = -1;
-            PaintFileRow(previous);
-        }
+        FileSearchList.SelectedIndex = -1;
         _fileSearchTimer.Stop();
         _fileSearchTimer.Start();
     }
@@ -155,7 +152,7 @@ public partial class MainWindow
             if (_fileSearchBusy || !HasCurrentFileResults()) return;
             e.Handled = true;
             // 结果已实时列出，方向键直接进入选中，不必先回车
-            if (!_filePicking || _fileSelected < 0)
+            if (FileSearchList.SelectedIndex < 0)
                 SelectFile(e.Key == Key.Down ? 0 : _fileHits.Count - 1);
             else
                 MoveFileSelection(e.Key == Key.Down ? 1 : -1);
@@ -168,19 +165,20 @@ public partial class MainWindow
         if (_fileSearchBusy || !string.Equals(text, _fileSearchedText, StringComparison.Ordinal))
         {
             _filePickAfterSearch = text;
-            _ = RunFileSearchAsync();
+            if (!_fileSearchBusy || text != _fileSearchedText)
+                _ = RunFileSearchAsync();
             return;
         }
         if (_fileHits.Count == 0) return;
-        if (!_filePicking || _fileSelected < 0 || _fileSelected >= _fileHits.Count)
+        if (FileSearchList.SelectedIndex < 0 || FileSearchList.SelectedIndex >= _fileHits.Count)
             SelectFile(0);
-        OpenEverythingHitAndCollapse(_fileHits[_fileSelected]);
+        OpenEverythingHitAndCollapse(_fileHits[FileSearchList.SelectedIndex]);
     }
 
     private void MoveFileSelection(int delta)
     {
         if (_fileHits.Count == 0) return;
-        var next = _fileSelected < 0 ? 0 : _fileSelected + delta;
+        var next = FileSearchList.SelectedIndex < 0 ? 0 : FileSearchList.SelectedIndex + delta;
         if (next < 0) next = 0;
         if (next >= _fileHits.Count) next = _fileHits.Count - 1;
         SelectFile(next);
@@ -188,35 +186,22 @@ public partial class MainWindow
 
     private void SelectFile(int index)
     {
-        if (index < 0 || index >= _fileRows.Count) return;
-        var previous = _fileSelected;
-        _filePicking = true;
-        _fileSelected = index;
-        PaintFileRow(previous);
-        PaintFileRow(index);
-        _fileRows[index].BringIntoView();
+        if (index < 0 || index >= _fileHits.Count) return;
+        FileSearchList.SelectedIndex = index;
+        FileSearchList.ScrollIntoView(_fileHits[index]);
     }
 
     private bool HasCurrentFileResults() =>
         _tab == TabMode.File && _fileHits.Count > 0 &&
         string.Equals(FileSearchBox.Text.Trim(), _fileSearchedText, StringComparison.Ordinal);
 
-    private void PaintFileRow(int index)
+    private void FileRow_Click(object sender, MouseButtonEventArgs e)
     {
-        if (index < 0 || index >= _fileRows.Count) return;
-
-        var row = _fileRows[index];
-        var selected = index == _fileSelected;
-        row.BorderBrush = selected ? (MediaBrush)FindResource("Accent") : MediaBrushes.Transparent;
-        row.Background = selected ? (MediaBrush)FindResource("AccentSoft")
-            : row.IsMouseOver ? (MediaBrush)FindResource("Hover") : MediaBrushes.Transparent;
-    }
-
-    private static SolidColorBrush FreezeBrush(System.Windows.Media.Color color)
-    {
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        return brush;
+        if (!HasCurrentFileResults() || sender is not Border { DataContext: EverythingHit hit }) return;
+        var index = FileSearchList.Items.IndexOf(hit);
+        if (index < 0) return;
+        SelectFile(index);
+        OpenEverythingHit(hit);
     }
 
     private void BtnEverythingStart_Click(object sender, RoutedEventArgs e)
@@ -279,11 +264,9 @@ public partial class MainWindow
     {
         if (_tab != TabMode.File) return;
         var text = FileSearchBox.Text.Trim();
-        FileSearchList.Children.Clear();
-        _fileRows.Clear();
-        _fileHits = new List<EverythingHit>();
-        _fileSelected = -1;
-        _filePicking = false;
+        FileSearchList.SelectedIndex = -1;
+        FileSearchList.ItemsSource = null;
+        _fileHits = Array.Empty<EverythingHit>();
         _fileSearchedText = text;
         if (!EverythingSearch.IsRunning())
         {
@@ -316,72 +299,9 @@ public partial class MainWindow
         if (_tab != TabMode.File) return;
         if (!string.Equals(text, FileSearchBox.Text.Trim(), StringComparison.Ordinal))
             return;
-        _fileHits = hits.ToList();
+        _fileHits = hits;
         FileSearchHint.Text = hits.Count == 0 ? "没有匹配的文件" : $"{hits.Count} 条结果 · ↑↓ 选择，回车打开";
-        foreach (var hit in hits)
-        {
-            var capture = hit;
-            // E8B7 Folder / E8A5 Document（Segoe Fluent / MDL2）
-            var icon = new TextBlock
-            {
-                Text = capture.IsFolder ? "\uE8B7" : "\uE8A5",
-                FontFamily = FileGlyphFont,
-                FontSize = 15,
-                Width = 22,
-                Margin = new Thickness(0, 0, 8, 0),
-                Foreground = capture.IsFolder ? FileFolderIconBrush : FileDocIconBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = capture.IsFolder ? "文件夹" : "文件",
-            };
-            var name = new TextBlock
-            {
-                Text = capture.Name,
-                FontSize = 14,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = (MediaBrush)FindResource("Fg"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
-            var dir = new TextBlock
-            {
-                Text = capture.Directory,
-                FontSize = 12,
-                Foreground = (MediaBrush)FindResource("Muted"),
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 2, 0, 0),
-            };
-            var textCol = new StackPanel();
-            textCol.Children.Add(name);
-            textCol.Children.Add(dir);
-            var content = new DockPanel();
-            DockPanel.SetDock(icon, Dock.Left);
-            content.Children.Add(icon);
-            content.Children.Add(textCol);
-
-            var index = _fileRows.Count;
-            var row = new Border
-            {
-                Child = content,
-                Margin = new Thickness(4, 2, 4, 2),
-                Padding = new Thickness(8, 6, 8, 6),
-                CornerRadius = new CornerRadius(5),
-                BorderThickness = new Thickness(3, 0, 0, 0),
-                BorderBrush = MediaBrushes.Transparent,
-                Background = MediaBrushes.Transparent,
-                Cursor = WpfCursors.Hand,
-                ToolTip = capture.FullPath,
-            };
-            row.MouseEnter += (_, _) => PaintFileRow(index);
-            row.MouseLeave += (_, _) => PaintFileRow(index);
-            row.MouseLeftButtonUp += (_, _) =>
-            {
-                if (!HasCurrentFileResults() || index >= _fileRows.Count || _fileRows[index] != row)
-                    return;
-                SelectFile(index);
-                OpenEverythingHit(capture);
-            };
-            _fileRows.Add(row);
-            FileSearchList.Children.Add(row);
-        }
+        FileSearchList.ItemsSource = hits;
     }
 
     private void OpenEverythingHit(EverythingHit hit)

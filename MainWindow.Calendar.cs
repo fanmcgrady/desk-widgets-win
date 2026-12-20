@@ -68,11 +68,21 @@ public partial class MainWindow
         ReloadTodos();
     }
 
+    private (int Year, int Month, DateTime Today, DateTime? Selection) _calendarState;
+    private Dictionary<string, int>? _calendarCounts;
+
     private void RebuildCalendar()
     {
+        var today = DateTime.Today;
+        var state = (_year, _month, today, _filterByDay ? _selected.Date : (DateTime?)null);
+        var counts = _store.DayTodoCounts(_year, _month);
+        if (state == _calendarState && _calendarCounts is { } previous &&
+            counts.Count == previous.Count &&
+            counts.All(pair => previous.TryGetValue(pair.Key, out var value) && value == pair.Value))
+            return;
+
         MonthLabel.Text = $"{_year}年{_month}月";
         DayGrid.Children.Clear();
-        var counts = _store.DayTodoCounts(_year, _month);
         var first = new DateTime(_year, _month, 1);
         int start = (int)first.DayOfWeek; // 周日为一周起点
         int days = DateTime.DaysInMonth(_year, _month);
@@ -81,7 +91,6 @@ public partial class MainWindow
         var rows = Math.Max(5, cells / 7);
         DayGrid.Height = rows * 36;
         DayGrid.MinHeight = rows * 36;
-        var today = DateTime.Today;
         var accent = (MediaBrush)FindResource("Accent");
         var accentSoft = (MediaBrush)FindResource("AccentSoft");
         var muted = (MediaBrush)FindResource("Muted");
@@ -202,6 +211,8 @@ public partial class MainWindow
 
             DayGrid.Children.Add(btn);
         }
+        _calendarState = state;
+        _calendarCounts = counts;
     }
 
     private void UpdateDueHint()

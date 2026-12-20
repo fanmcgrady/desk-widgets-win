@@ -172,17 +172,34 @@ public partial class MainWindow
             e.Handled = true;
     }
 
+    private DispatcherTimer? _noteCountTimer;
+
     private void NoteEdit_TextChanged(object sender, TextChangedEventArgs e)
     {
-        var editor = (System.Windows.Controls.TextBox)sender;
-        NoteCharacterCount.Text = $"{CountNoteCharacters(editor.Text):N0} 字";
+        if (_noteCountTimer == null)
+        {
+            _noteCountTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(200),
+            };
+            _noteCountTimer.Tick += (_, _) =>
+            {
+                _noteCountTimer.Stop();
+                NoteCharacterCount.Text = $"{CountNoteCharacters(NoteEdit.Text):N0} 字";
+            };
+        }
+        _noteCountTimer.Stop();
+        _noteCountTimer.Start();
+
         if (_noteLoading) return;
         _noteDirty = true;
         _noteFilePending = true;
-        _noteSaveTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        if (_noteSaveTimer == null)
+        {
+            _noteSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+            _noteSaveTimer.Tick += NoteSaveTick;
+        }
         _noteSaveTimer.Stop();
-        _noteSaveTimer.Tick -= NoteSaveTick;
-        _noteSaveTimer.Tick += NoteSaveTick;
         _noteSaveTimer.Start();
     }
 

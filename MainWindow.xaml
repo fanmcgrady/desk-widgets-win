@@ -3,7 +3,6 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
-        xmlns:desktopBox="clr-namespace:DesktopBox;assembly=DesktopBox"
         Title="工作区"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -143,6 +142,42 @@
                             VerticalScrollBarVisibility="Hidden"/>
             </Border>
           </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="ResultList" TargetType="ListBox">
+      <Setter Property="Focusable" Value="False"/>
+      <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True"/>
+      <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling"/>
+      <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel"/>
+      <Setter Property="VirtualizingPanel.CacheLength" Value="0.5"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="ListBox">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          CanContentScroll="True" Focusable="False">
+              <ItemsPresenter/>
+            </ScrollViewer>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="ItemsPanel">
+        <Setter.Value>
+          <ItemsPanelTemplate><VirtualizingStackPanel/></ItemsPanelTemplate>
+        </Setter.Value>
+      </Setter>
+      <Setter Property="ItemContainerStyle">
+        <Setter.Value>
+          <Style TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                  <ContentPresenter HorizontalAlignment="Stretch"/>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
         </Setter.Value>
       </Setter>
     </Style>
@@ -582,9 +617,47 @@
             <!-- 收件箱 -->
             <Border x:Name="MailListHost" Background="{StaticResource Panel}" CornerRadius="8"
                     BorderBrush="{StaticResource Line}" BorderThickness="1" Padding="0">
-              <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="0">
-                <StackPanel x:Name="MailList"/>
-              </ScrollViewer>
+              <Grid>
+                <ListBox x:Name="MailList" Style="{StaticResource ResultList}">
+                  <ListBox.ItemTemplate>
+                    <DataTemplate>
+                      <Border x:Name="Row" Background="Transparent" BorderBrush="{StaticResource Line}"
+                              BorderThickness="0,0,0,1" Cursor="Hand" MouseLeftButtonUp="MailRow_Click">
+                        <DockPanel>
+                          <Border x:Name="Mark" Width="3" Margin="0,8" Background="Transparent"/>
+                          <StackPanel Margin="10,10,8,10">
+                            <TextBlock x:Name="Subject" Text="{Binding Message.Subject}" FontSize="12.5"
+                                       Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="Meta" Text="{Binding Meta}" FontSize="11"
+                                       Foreground="#5C5C5C" Margin="0,3,0,0"/>
+                            <TextBlock x:Name="Preview" Text="{Binding Message.Preview}" FontSize="11.5"
+                                       Foreground="#5C5C5C" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                          </StackPanel>
+                        </DockPanel>
+                      </Border>
+                      <DataTemplate.Triggers>
+                        <DataTrigger Binding="{Binding HasPreview}" Value="False">
+                          <Setter TargetName="Preview" Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding Message.IsRead}" Value="False">
+                          <Setter TargetName="Row" Property="Background" Value="{StaticResource AccentSoft}"/>
+                          <Setter TargetName="Mark" Property="Background" Value="{StaticResource Accent}"/>
+                          <Setter TargetName="Subject" Property="FontSize" Value="13.5"/>
+                          <Setter TargetName="Subject" Property="FontWeight" Value="Bold"/>
+                          <Setter TargetName="Subject" Property="Foreground" Value="{StaticResource Fg}"/>
+                          <Setter TargetName="Meta" Property="Foreground" Value="{StaticResource Muted}"/>
+                          <Setter TargetName="Preview" Property="Foreground" Value="{StaticResource Muted}"/>
+                        </DataTrigger>
+                        <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                          <Setter TargetName="Row" Property="Background" Value="{StaticResource Hover}"/>
+                        </Trigger>
+                      </DataTemplate.Triggers>
+                    </DataTemplate>
+                  </ListBox.ItemTemplate>
+                </ListBox>
+                <TextBlock x:Name="MailListHint" Foreground="{StaticResource Muted}" FontSize="12.5"
+                           Margin="12,24" TextWrapping="Wrap" HorizontalAlignment="Center" Visibility="Collapsed"/>
+              </Grid>
             </Border>
 
             <!-- 阅读 -->
@@ -619,14 +692,7 @@
                   </StackPanel>
                   <!-- HTML / 纯文本二选一叠放，避免 DockPanel 只给最后一个子级铺满 -->
                   <Grid>
-                    <Grid x:Name="MailWebHost">
-                      <wv2:WebView2 x:Name="MailReadHtml" Visibility="Collapsed"
-                                    DefaultBackgroundColor="#FFFFFFFF">
-                        <wv2:WebView2.CreationProperties>
-                          <wv2:CoreWebView2CreationProperties ProfileName="DeskWidgetsMail" IsInPrivateModeEnabled="True"/>
-                        </wv2:WebView2.CreationProperties>
-                      </wv2:WebView2>
-                    </Grid>
+                    <Grid x:Name="MailWebHost"/>
                     <ScrollViewer x:Name="MailReadPlainHost" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled">
                       <TextBox x:Name="MailReadBody" FontSize="13.5" TextWrapping="Wrap"
@@ -782,9 +848,8 @@
         <DockPanel x:Name="FilePanel" Visibility="Collapsed">
           <Expander x:Name="FileFenceExpander" DockPanel.Dock="Bottom" IsExpanded="False"
                     Header="桌面分区设置" Margin="0,8,0,0" Padding="0"
-                    Foreground="{StaticResource Fg}" HorizontalContentAlignment="Stretch">
-            <desktopBox:FenceSettingsPanel x:Name="FenceSettings" MaxHeight="220"/>
-          </Expander>
+                    Foreground="{StaticResource Fg}" HorizontalContentAlignment="Stretch"
+                    Expanded="FileFenceExpander_Expanded"/>
           <DockPanel>
             <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8" LastChildFill="True">
               <Button x:Name="BtnEverythingStart" DockPanel.Dock="Right" Content="启动"
@@ -804,9 +869,41 @@
                        MinHeight="18" FontSize="11.5" Foreground="{StaticResource Muted}" Text="输入文件名"
                        TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
             <Border Background="{StaticResource Panel}" CornerRadius="8" BorderBrush="{StaticResource Line}" BorderThickness="1">
-              <ScrollViewer VerticalScrollBarVisibility="Auto">
-                <StackPanel x:Name="FileSearchList"/>
-              </ScrollViewer>
+              <ListBox x:Name="FileSearchList" Style="{StaticResource ResultList}">
+                <ListBox.ItemTemplate>
+                  <DataTemplate>
+                    <Border x:Name="Row" Margin="4,2" Padding="8,6" CornerRadius="5" BorderThickness="3,0,0,0"
+                            BorderBrush="Transparent" Background="Transparent" Cursor="Hand"
+                            ToolTip="{Binding FullPath}" MouseLeftButtonUp="FileRow_Click">
+                      <DockPanel>
+                        <TextBlock x:Name="Icon" Text="&#xE8A5;" ToolTip="文件" Foreground="#626975"
+                                   FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"
+                                   Width="22" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                        <StackPanel>
+                          <TextBlock Text="{Binding Name}" FontSize="14" FontWeight="SemiBold"
+                                     Foreground="{StaticResource Fg}" TextTrimming="CharacterEllipsis"/>
+                          <TextBlock Text="{Binding Directory}" FontSize="12" Margin="0,2,0,0"
+                                     Foreground="{StaticResource Muted}" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                      </DockPanel>
+                    </Border>
+                    <DataTemplate.Triggers>
+                      <DataTrigger Binding="{Binding IsFolder}" Value="True">
+                        <Setter TargetName="Icon" Property="Text" Value="&#xE8B7;"/>
+                        <Setter TargetName="Icon" Property="Foreground" Value="#0066B3"/>
+                        <Setter TargetName="Icon" Property="ToolTip" Value="文件夹"/>
+                      </DataTrigger>
+                      <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
+                        <Setter TargetName="Row" Property="Background" Value="{StaticResource Hover}"/>
+                      </Trigger>
+                      <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                        <Setter TargetName="Row" Property="Background" Value="{StaticResource AccentSoft}"/>
+                        <Setter TargetName="Row" Property="BorderBrush" Value="{StaticResource Accent}"/>
+                      </DataTrigger>
+                    </DataTemplate.Triggers>
+                  </DataTemplate>
+                </ListBox.ItemTemplate>
+              </ListBox>
             </Border>
           </DockPanel>
         </DockPanel>

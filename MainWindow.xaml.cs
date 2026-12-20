@@ -45,9 +45,11 @@ public partial class MainWindow : Window
     private readonly Store _store = new();
     private readonly NoteFiles _notes = new();
     private readonly MsToDoSync _sync;
-    private readonly ImapSmtpMailService _mail = new();
+    private ImapSmtpMailService? _mailService;
+    private ImapSmtpMailService _mail => _mailService ??= new();
     private readonly CursorAgentClient _agent = new();
-    private readonly CyberNewsService _cyberNews = new();
+    private CyberNewsService? _newsService;
+    private CyberNewsService _cyberNews => _newsService ??= new();
     private CyberNewsItem? _cyberNewsOpen;
     private bool _cyberNewsLoading;
     private bool _cyberWebReady;
@@ -63,7 +65,8 @@ public partial class MainWindow : Window
     private CancellationTokenSource? _cyberNavCts;
     private DateTime _cyberScrollAtUtc = DateTime.MinValue;
     private CyberListMode _cyberListMode = CyberListMode.Hot;
-    private static readonly MarkdownPipeline AgentMdPipeline = new MarkdownPipelineBuilder()
+    private static MarkdownPipeline? _agentMdPipeline;
+    private static MarkdownPipeline AgentMdPipeline => _agentMdPipeline ??= new MarkdownPipelineBuilder()
         .UseAdvancedExtensions()
         .Build();
     private bool _agentHasSession;
@@ -209,7 +212,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        MailReadHtml.IsVisibleChanged += OnPreviewWebVisibilityChanged;
+        AgentTimeline.IsVisibleChanged += OnPreviewWebVisibilityChanged;
 
         _sync = new MsToDoSync(_store);
         var now = DateTime.Today;
@@ -247,7 +250,6 @@ public partial class MainWindow : Window
         SetupTray();
         StyleTabs();
         UpdatePinButton();
-        RebuildCalendar();
         UpdateDueHint();
         UpdateTodoPlaceholder();
         UpdateSyncHint();
@@ -267,11 +269,10 @@ public partial class MainWindow : Window
         Activated += (_, _) => { if (_expanded) RegisterTabHotkeys(); };
         Deactivated += (_, _) => UnregisterTabHotkeys();
         _edgeTimer.Start();
-        _syncTimer.Start();
         // 启动后拉一次 To Do，避免本地库缺列/空库时列表空白
         _ = TrySyncSilentAsync();
         // 不启动邮件/网安后台轮询；进对应页签时再拉
-        UpdateCyberBadge();
+        Dispatcher.BeginInvoke(UpdateCyberBadge, DispatcherPriority.ApplicationIdle);
 
         // 默认启动桌面围栏（含电池）；托盘/设置可关
         Dispatcher.BeginInvoke(() =>
@@ -280,7 +281,6 @@ public partial class MainWindow : Window
             {
                 if (!DesktopBoxRuntime.TryStart(allowOnBattery: true))
                     System.Diagnostics.Debug.WriteLine("DesktopBoxRuntime: skipped or mutex busy");
-                FenceSettings.ReloadFromDisk();
             }
             catch (Exception ex)
             {
@@ -370,7 +370,7 @@ public partial class MainWindow : Window
                 InstallMouseHook();
             SyncEdgeTimerInterval();
             _edgeTimer.Start();
-            _syncTimer.Start();
+            _syncTimer.IsEnabled = _sync.HasClientId;
             DesktopBoxRuntime.NotifyPowerResume();
         }
         catch

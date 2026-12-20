@@ -9,18 +9,19 @@ public partial class MainWindow
     private static readonly TimeSpan WebViewKeepAlive = TimeSpan.FromSeconds(90);
     private DispatcherTimer? _cyberReleaseTimer;
     private DispatcherTimer? _wereadReleaseTimer;
+    private DispatcherTimer? _mailReleaseTimer;
 
     private void ScheduleInactiveWebViews(bool leaveCyber, bool leaveWeread)
     {
         if (_tab == TabMode.Cyber)
             ResumeWebView(_cyberReleaseTimer, _cyberWeb);
         else if (leaveCyber && _cyberWeb is not null)
-            ScheduleWebRelease(ref _cyberReleaseTimer, TabMode.Cyber, UnloadCyberWeb);
+            ScheduleWebRelease(ref _cyberReleaseTimer, () => _tab != TabMode.Cyber, UnloadCyberWeb);
 
         if (_tab == TabMode.Read)
             ResumeWebView(_wereadReleaseTimer, _wereadWeb);
         else if (leaveWeread && _wereadWeb is not null)
-            ScheduleWebRelease(ref _wereadReleaseTimer, TabMode.Read, UnloadWereadWeb);
+            ScheduleWebRelease(ref _wereadReleaseTimer, () => _tab != TabMode.Read, UnloadWereadWeb);
     }
 
     private static void ResumeWebView(DispatcherTimer? timer, WebView2? web)
@@ -31,7 +32,7 @@ public partial class MainWindow
         catch (System.Runtime.InteropServices.COMException) { /* The browser process exited. */ }
     }
 
-    private void ScheduleWebRelease(ref DispatcherTimer? timer, TabMode page, Action unload)
+    private void ScheduleWebRelease(ref DispatcherTimer? timer, Func<bool> canRelease, Action unload)
     {
         if (timer is null)
         {
@@ -39,7 +40,7 @@ public partial class MainWindow
             release.Tick += (_, _) =>
             {
                 release.Stop();
-                if (_tab != page)
+                if (canRelease())
                     unload();
             };
             timer = release;
@@ -60,12 +61,14 @@ public partial class MainWindow
     private async Task SuspendHiddenWebViewAsync(WebView2 web)
     {
         await Dispatcher.Yield(DispatcherPriority.Background);
-        if (web.IsVisible || web.CoreWebView2 is not { } core)
-            return;
-
+        // 对话生成期间保持消息通道可用，结束后再尝试挂起。
+        bool CanSuspend() => !web.IsVisible &&
+            (web != AgentTimeline || (_agentTimelineReady && _agentWelcomeShown && !_agentBusy));
         try
         {
-            if (await core.TrySuspendAsync() && web.IsVisible)
+            if (!CanSuspend() || web.CoreWebView2 is not { } core)
+                return;
+            if (await core.TrySuspendAsync() && !CanSuspend())
                 ResumeWebView(null, web);
         }
         catch (InvalidOperationException) { /* Hidden state may change during the request. */ }
@@ -77,5 +80,6 @@ public partial class MainWindow
         CancelCyberNavigation();
         _cyberReleaseTimer?.Stop();
         _wereadReleaseTimer?.Stop();
+        _mailReleaseTimer?.Stop();
     }
 }

@@ -27,7 +27,7 @@ public static class PowerBudget
     /// <summary>侧栏已钉住。</summary>
     public const int EdgePinnedMs = 250;
 
-    /// <summary>底栏状态采样间隔。</summary>
-    public static readonly TimeSpan StatsInterval = TimeSpan.FromSeconds(10);
+    /// <summary>底栏按分钟显示开机时长，用量变化由服务事件推送。</summary>
+    public static readonly TimeSpan StatsInterval = TimeSpan.FromMinutes(1);
 
 }

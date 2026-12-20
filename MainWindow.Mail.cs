@@ -14,6 +14,7 @@ using DeskWidgets.Services;
 using DesktopBox;
 using Markdig;
 using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.Wpf;
 using DrawingColor = System.Drawing.Color;
 using DrawingIcon = System.Drawing.Icon;
 using DrawingPoint = System.Drawing.Point;
@@ -34,6 +35,11 @@ public partial class MainWindow
 
     private void ReloadMailAccount()
     {
+        if (_mailService == null)
+        {
+            _mailService = new();
+            return;
+        }
         var previous = _mail.Account;
         _mail.Reload();
         var current = _mail.Account;
@@ -61,13 +67,9 @@ public partial class MainWindow
         _mailCache.Clear();
         _mailCacheInbox = null;
         _mailCacheAtUtc = DateTime.MinValue;
-        _mailCurrent = null;
-        MailList.Children.Clear();
-        MailReadSubject.Text = "";
-        MailReadMeta.Text = "";
-        MailReadBody.Text = "";
-        MailReadAttachments.Children.Clear();
-        ClearMailHtmlView();
+        MailList.Items.Clear();
+        MailListHint.Visibility = Visibility.Collapsed;
+        ClearReadMessage();
         UpdateMailBadges(0);
     }
 
@@ -113,7 +115,7 @@ public partial class MainWindow
         var wasWide = _mailView is MailView.Read or MailView.Compose;
         var willWide = view is MailView.Read or MailView.Compose;
         if (_mailView == MailView.Read && view != MailView.Read)
-            ClearMailHtmlView();
+            ClearReadMessage();
         _mailView = view;
         MailListHost.Visibility = view == MailView.List ? Visibility.Visible : Visibility.Collapsed;
         MailReadHost.Visibility = view == MailView.Read ? Visibility.Visible : Visibility.Collapsed;
@@ -381,15 +383,9 @@ public partial class MainWindow
             else
             {
                 SetMailStatus("拉取失败：" + ShortErr(ex));
-                MailList.Children.Clear();
-                MailList.Children.Add(new TextBlock
-                {
-                    Text = "无法连接邮箱。可到「设置」检查账号，或点刷新重试。",
-                    Foreground = (MediaBrush)FindResource("Muted"),
-                    FontSize = 12,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(12, 24, 12, 24),
-                });
+                MailList.Items.Clear();
+                MailListHint.Text = "无法连接邮箱。可到「设置」检查账号，或点刷新重试。";
+                MailListHint.Visibility = Visibility.Visible;
             }
         }
         finally { _mailBusy = false; }
@@ -404,30 +400,36 @@ public partial class MainWindow
             : $"{head} · {items.Count} 封";
     }
 
+    private sealed record MailRow(MailMessageSummary Message)
+    {
+        public string Meta => Message.Received is { } date
+            ? $"{Message.From} · {date.ToLocalTime():MM-dd HH:mm}" : Message.From;
+        public bool HasPreview => !string.IsNullOrWhiteSpace(Message.Preview);
+    }
+
     private void RenderMailList(IReadOnlyList<MailMessageSummary> items)
     {
-        MailList.Children.Clear();
+        MailListHint.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         if (items.Count == 0)
+            MailListHint.Text = "收件箱是空的";
+
+        // 缓存会原地更新已读状态，保留上次渲染用的不可变消息以便比较。
+        var rows = MailList.Items;
+        while (rows.Count > items.Count)
+            rows.RemoveAt(rows.Count - 1);
+        for (var i = 0; i < items.Count; i++)
         {
-            MailList.Children.Add(new Grid
-            {
-                MinHeight = 120,
-                Children =
-                {
-                    new TextBlock
-                    {
-                        Text = "收件箱是空的",
-                        Foreground = (MediaBrush)FindResource("Muted"),
-                        FontSize = 12.5,
-                        HorizontalAlignment = WpfHorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
-                },
-            });
-            return;
+            if (i == rows.Count)
+                rows.Add(new MailRow(items[i]));
+            else if (((MailRow)rows[i]).Message != items[i])
+                rows[i] = new MailRow(items[i]);
         }
-        foreach (var m in items)
-            MailList.Children.Add(BuildMailRow(m));
+    }
+
+    private async void MailRow_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is Border { DataContext: MailRow row })
+            await OpenMailAsync(row.Message.Key);
     }
 
     private async Task PollMailUnreadAsync(bool silent)
@@ -470,78 +472,6 @@ public partial class MainWindow
             _tray.Text = _mailUnread > 0
                 ? $"工作区 · 未读 {_mailUnread}"
                 : "工作区";
-    }
-
-    private UIElement BuildMailRow(MailMessageSummary m)
-    {
-        var muted = (MediaBrush)FindResource("Muted");
-        var fg = (MediaBrush)FindResource("Fg");
-        var hover = (MediaBrush)FindResource("Hover");
-        var line = (MediaBrush)FindResource("Line");
-        var accent = (MediaBrush)FindResource("Accent");
-        var unreadBg = (MediaBrush)FindResource("AccentSoft");
-        var readMeta = FreezeBrush(MediaColor.FromRgb(0x5C, 0x5C, 0x5C));
-        MediaBrush idleBg = m.IsRead ? MediaBrushes.Transparent : unreadBg;
-
-        var row = new Border
-        {
-            Background = idleBg,
-            BorderBrush = line,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Cursor = WpfCursors.Hand,
-            Tag = m,
-        };
-        row.MouseEnter += (_, _) => row.Background = hover;
-        row.MouseLeave += (_, _) => row.Background = idleBg;
-        row.MouseLeftButtonUp += async (_, _) =>
-        {
-            if (row.Tag is MailMessageSummary s)
-                await OpenMailAsync(s.Key);
-        };
-
-        var stack = new StackPanel { Margin = new Thickness(10, 10, 8, 10) };
-        stack.Children.Add(new TextBlock
-        {
-            Text = m.Subject,
-            FontSize = m.IsRead ? 12.5 : 13.5,
-            FontWeight = m.IsRead ? FontWeights.Normal : FontWeights.Bold,
-            Foreground = m.IsRead ? muted : fg,
-            TextWrapping = TextWrapping.Wrap,
-        });
-        var meta = m.From;
-        if (m.Received != null)
-            meta += " · " + m.Received.Value.ToLocalTime().ToString("MM-dd HH:mm");
-        stack.Children.Add(new TextBlock
-        {
-            Text = meta,
-            FontSize = 11,
-            Foreground = m.IsRead ? readMeta : muted,
-            Margin = new Thickness(0, 3, 0, 0),
-        });
-        if (!string.IsNullOrWhiteSpace(m.Preview))
-        {
-            stack.Children.Add(new TextBlock
-            {
-                Text = m.Preview,
-                FontSize = 11.5,
-                Foreground = m.IsRead ? readMeta : muted,
-                TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(0, 4, 0, 0),
-            });
-        }
-
-        var mark = new Border
-        {
-            Width = 3,
-            Background = m.IsRead ? MediaBrushes.Transparent : accent,
-            Margin = new Thickness(0, 8, 0, 8),
-        };
-        var body = new DockPanel();
-        DockPanel.SetDock(mark, Dock.Left);
-        body.Children.Add(mark);
-        body.Children.Add(stack);
-        row.Child = body;
-        return row;
     }
 
     private async Task OpenMailAsync(MailMessageKey key)
@@ -739,7 +669,8 @@ public partial class MainWindow
                     return;
 
                 NavigateMailHtml(WrapMailHtml(html), allowExternalImages);
-                MailReadHtml.Visibility = Visibility.Visible;
+                _mailWeb!.Visibility = Visibility.Visible;
+                if (!_mailWeb.IsVisible) _ = SuspendHiddenWebViewAsync(_mailWeb);
                 MailReadPlainHost.Visibility = Visibility.Collapsed;
                 BtnMailLoadImages.Visibility = !allowExternalImages && HasExternalMailImages(html)
                     ? Visibility.Visible : Visibility.Collapsed;
@@ -749,13 +680,14 @@ public partial class MainWindow
             }
             catch (Exception ex)
             {
+                if (_mailView != MailView.Read || !ReferenceEquals(_mailCurrent, detail)) return;
                 // 未装 WebView2 Runtime 等：退回纯文本
                 SetMailStatus("HTML 预览不可用，已显示纯文本 · " + ShortErr(ex));
             }
         }
 
         ClearMailHtmlView();
-        MailReadHtml.Visibility = Visibility.Collapsed;
+        if (_mailWeb != null) _mailWeb.Visibility = Visibility.Collapsed;
         MailReadPlainHost.Visibility = Visibility.Visible;
         MailReadBody.Text = string.IsNullOrWhiteSpace(detail.BodyText) ? "（无正文）" : detail.BodyText;
     }
@@ -775,14 +707,44 @@ public partial class MainWindow
             """,
             RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace | RegexOptions.CultureInvariant);
 
+    private WebView2? _mailWeb;
+
+    private void UnloadMailWeb()
+    {
+        if (_mailWeb is not { } web) return;
+        _mailWeb = null;
+        _mailHtmlReady = _mailHtmlHooksBound = false;
+        web.IsVisibleChanged -= OnPreviewWebVisibilityChanged;
+        MailWebHost.Children.Remove(web);
+        try { web.Dispose(); }
+        catch (InvalidOperationException) { }
+        catch (COMException) { }
+    }
+
     private async Task EnsureMailHtmlAsync()
     {
-        if (_mailHtmlReady && MailReadHtml.CoreWebView2 != null) return;
-        await MailReadHtml.EnsureCoreWebView2Async();
-        if (MailReadHtml.CoreWebView2 == null)
+        _mailReleaseTimer?.Stop();
+        if (_mailWeb == null)
+        {
+            _mailWeb = new WebView2
+            {
+                Visibility = Visibility.Collapsed,
+                DefaultBackgroundColor = DrawingColor.White,
+                CreationProperties = new CoreWebView2CreationProperties
+                {
+                    ProfileName = "DeskWidgetsMail",
+                    IsInPrivateModeEnabled = true,
+                },
+            };
+            _mailWeb.IsVisibleChanged += OnPreviewWebVisibilityChanged;
+            MailWebHost.Children.Add(_mailWeb);
+        }
+        var web = _mailWeb;
+        if (_mailHtmlReady && web.CoreWebView2 != null) return;
+        await web.EnsureCoreWebView2Async();
+        if (web != _mailWeb || web.CoreWebView2 is not { } core)
             throw new InvalidOperationException("WebView2 初始化失败");
 
-        var core = MailReadHtml.CoreWebView2;
         var settings = core.Settings;
         settings.IsStatusBarEnabled = false;
         settings.AreDefaultContextMenusEnabled = true;
@@ -850,7 +812,7 @@ public partial class MainWindow
         _mailPreview = preview;
         try
         {
-            var core = MailReadHtml.CoreWebView2;
+            var core = _mailWeb!.CoreWebView2;
             core.Resume();
             core.Navigate(preview.Url);
         }
@@ -930,14 +892,26 @@ public partial class MainWindow
         return "<!DOCTYPE html><html><head>" + headBits + "</head><body>" + bodyHtml + "</body></html>";
     }
 
+    private void ClearReadMessage()
+    {
+        ClearMailHtmlView();
+        _mailCurrent = null;
+        MailReadSubject.Text = "";
+        MailReadMeta.Text = "";
+        MailReadBody.Text = "";
+        MailReadAttachments.Children.Clear();
+    }
+
     private void ClearMailHtmlView()
     {
         _mailPreview = null;
         BtnMailLoadImages.Visibility = Visibility.Collapsed;
+        if (_mailWeb != null)
+            ScheduleWebRelease(ref _mailReleaseTimer, () => _mailPreview == null, UnloadMailWeb);
         try
         {
             if (_mailHtmlReady)
-                MailReadHtml.CoreWebView2?.Navigate("about:blank");
+                _mailWeb?.CoreWebView2?.Navigate("about:blank");
         }
         catch (InvalidOperationException) { /* 浏览器已经关闭 */ }
         catch (COMException) { /* 浏览器进程已经退出 */ }
@@ -1108,6 +1082,10 @@ public partial class MainWindow
         Paint(TabAgentBorder, TabAgentText, _tab == TabMode.Agent);
         Paint(TabFileBorder, TabFileText, _tab == TabMode.File);
 
+        // 重新进入邮箱时默认显示列表，离开阅读页就可释放正文和附件控件。
+        if (_tab != TabMode.Mail && MailPanel.Visibility == Visibility.Visible && _mailView == MailView.Read)
+            ClearReadMessage();
+
         var leaveWeread = WereadPanel.Visibility == Visibility.Visible && _tab != TabMode.Read;
         var leaveCyber = CyberNewsPanel.Visibility == Visibility.Visible && _tab != TabMode.Cyber;
 
@@ -1117,6 +1095,8 @@ public partial class MainWindow
         CyberNewsPanel.Visibility = _tab == TabMode.Cyber ? Visibility.Visible : Visibility.Collapsed;
         WereadPanel.Visibility = _tab == TabMode.Read ? Visibility.Visible : Visibility.Collapsed;
         AgentPanel.Visibility = _tab == TabMode.Agent ? Visibility.Visible : Visibility.Collapsed;
+        if (_tab != TabMode.File)
+            _filePickAfterSearch = null;
         FilePanel.Visibility = _tab == TabMode.File ? Visibility.Visible : Visibility.Collapsed;
         // 日历只在「待办事项」显示
         CalendarHost.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;

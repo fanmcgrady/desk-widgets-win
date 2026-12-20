@@ -29,7 +29,8 @@ namespace DeskWidgets;
 public partial class MainWindow
 {
     // ----- todos -----
-    private void TodoInput_TextChanged(object sender, TextChangedEventArgs e) => UpdateTodoPlaceholder();
+    private void TodoInput_TextChanged(object sender, TextChangedEventArgs e) =>
+        TodoPlaceholder.Visibility = TodoInput.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
 
     private void UpdateTodoPlaceholder()
     {
@@ -39,7 +40,6 @@ public partial class MainWindow
         TodoPlaceholder.Visibility = string.IsNullOrEmpty(TodoInput.Text)
             ? Visibility.Visible
             : Visibility.Collapsed;
-        UpdateTodoSectionHeader();
     }
 
     private void UpdateTodoSectionHeader()
@@ -72,7 +72,6 @@ public partial class MainWindow
         if (title.Length == 0) return;
         _store.AddTodo(title, _selected.ToString("yyyy-MM-dd"));
         TodoInput.Clear();
-        UpdateTodoPlaceholder();
         RebuildCalendar();
         ReloadTodos();
         _ = TrySyncSilentAsync();
@@ -81,7 +80,6 @@ public partial class MainWindow
     private void ReloadTodos()
     {
         CancelTodoDrag();
-        TodoList.Children.Clear();
         UpdateTodoSectionHeader();
         var day = _selected.ToString("yyyy-MM-dd");
         var scope = _store.ListTodos(true).Where(t => !_filterByDay || t.DueDate == day).ToList();
@@ -91,6 +89,7 @@ public partial class MainWindow
 
         if (items.Count == 0)
         {
+            TodoList.Children.Clear();
             // 空状态居中，避免贴左或莫名缩进
             TodoList.Children.Add(new Grid
             {
@@ -111,8 +110,42 @@ public partial class MainWindow
             return;
         }
 
-        foreach (var todo in items)
-            TodoList.Children.Add(BuildTodoRow(todo));
+        // 行事件捕获了 TodoItem，只有显示内容和编辑所用的值都相同才能复用。
+        static bool Matches(UIElement row, TodoItem item) =>
+            row is Border { Tag: TodoItem old } && old.Id == item.Id &&
+            old.Title == item.Title && old.Body == item.Body &&
+            old.Done == item.Done && old.DueDate == item.DueDate;
+
+        var rows = TodoList.Children;
+        var first = 0;
+        while (first < rows.Count && first < items.Count && Matches(rows[first], items[first]))
+            first++;
+
+        var oldEnd = rows.Count;
+        var newEnd = items.Count;
+        while (oldEnd > first && newEnd > first && Matches(rows[oldEnd - 1], items[newEnd - 1]))
+        {
+            oldEnd--;
+            newEnd--;
+        }
+
+        // 多行重排时保留可用的行，单项编辑、添加和删除无需建索引。
+        Dictionary<string, Border>? reuse = null;
+        if (oldEnd - first > 1 && newEnd - first > 1)
+        {
+            reuse = new();
+            for (var i = first; i < oldEnd; i++)
+                if (rows[i] is Border { Tag: TodoItem old } row)
+                    reuse[old.Id] = row;
+        }
+        if (oldEnd > first)
+            rows.RemoveRange(first, oldEnd - first);
+        for (var i = first; i < newEnd; i++)
+        {
+            var item = items[i];
+            rows.Insert(i, reuse != null && reuse.TryGetValue(item.Id, out var row) && Matches(row, item)
+                ? row : BuildTodoRow(item));
+        }
     }
 
     private UIElement BuildTodoRow(TodoItem todo)
@@ -150,6 +183,7 @@ public partial class MainWindow
             row.PreviewMouseLeftButtonUp += TodoRow_PreviewMouseLeftButtonUp;
             row.LostMouseCapture += (_, _) =>
             {
+                if (!ReferenceEquals(_todoDragRow, row)) return;
                 if (_todoDragging) FinishTodoDrag();
                 else CancelTodoDrag();
             };
@@ -454,6 +488,7 @@ public partial class MainWindow
         var dragId = _todoDragId;
         var insert = _todoInsertIndex;
         var dragRow = _todoDragRow;
+        _todoDragRow = null;
         if (dragRow != null)
         {
             dragRow.Opacity = 1;
@@ -465,7 +500,6 @@ public partial class MainWindow
 
         _todoDragId = null;
         _todoDragging = false;
-        _todoDragRow = null;
         _todoInsertIndex = -1;
 
         if (string.IsNullOrEmpty(dragId) || insert < 0)
@@ -480,17 +514,18 @@ public partial class MainWindow
 
     private void CancelTodoDrag()
     {
-        if (_todoDragRow != null)
+        var row = _todoDragRow;
+        _todoDragRow = null;
+        if (row != null)
         {
-            _todoDragRow.Opacity = 1;
-            _todoDragRow.Background = MediaBrushes.Transparent;
-            if (_todoDragRow.IsMouseCaptured) _todoDragRow.ReleaseMouseCapture();
+            row.Opacity = 1;
+            row.Background = MediaBrushes.Transparent;
+            if (row.IsMouseCaptured) row.ReleaseMouseCapture();
         }
         if (_todoInsertLine != null && TodoList.Children.Contains(_todoInsertLine))
             TodoList.Children.Remove(_todoInsertLine);
         _todoDragId = null;
         _todoDragging = false;
-        _todoDragRow = null;
         _todoInsertIndex = -1;
         _todoDragSuppressClick = false;
     }
@@ -547,7 +582,7 @@ public partial class MainWindow
             VerticalContentAlignment = VerticalAlignment.Center,
             Tag = todo.Id,
         };
-        var cancelled = false;
+        var finished = false;
         void EndInline()
         {
             _inlineEscCancel = null;
@@ -555,7 +590,8 @@ public partial class MainWindow
         }
         void Commit()
         {
-            if (cancelled || !titleHost.Children.Contains(box)) return;
+            if (finished || !titleHost.Children.Contains(box)) return;
+            finished = true; // 移除编辑框时 LostFocus 可能重入
             EndInline();
             var newTitle = (box.Text ?? "").Trim();
             if (newTitle.Length == 0)
@@ -567,7 +603,6 @@ public partial class MainWindow
             if (newTitle != todo.Title)
             {
                 _store.UpdateTodoContent(todo.Id, newTitle, todo.Body ?? "");
-                RebuildCalendar();
                 ReloadTodos();
                 _ = TrySyncSilentAsync();
                 return;
@@ -579,7 +614,7 @@ public partial class MainWindow
         void Cancel()
         {
             if (!titleHost.Children.Contains(box)) return;
-            cancelled = true;
+            finished = true;
             EndInline();
             titleHost.Children.Clear();
             titleHost.Children.Add(titleBlock);
@@ -600,8 +635,8 @@ public partial class MainWindow
         };
         box.LostKeyboardFocus += (_, _) =>
         {
-            // 失焦保存；Esc 取消时 cancelled=true，跳过
-            if (!cancelled && titleHost.Children.Contains(box))
+            // 失焦保存；Esc 取消时 finished=true，跳过
+            if (!finished && titleHost.Children.Contains(box))
                 Commit();
         };
         titleHost.Children.Add(box);
