@@ -1,108 +1,119 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DeskWidgets.Services;
 using DesktopBox;
-using Markdig;
 using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
 using MediaBrush = System.Windows.Media.Brush;
 using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 
 public partial class MainWindow
 {
     // ----- tabs -----
-    private bool InvokeTabClick(MouseButtonEventHandler handler)
+    private void TabNote_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.Note);
+    private void TabTodo_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.Todo);
+    private void TabMail_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.Mail);
+    private void TabCyber_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.Cyber);
+    private void TabAgent_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.Agent);
+    private void TabFile_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.File);
+    private void TabWeread_Click(object sender, MouseButtonEventArgs e) => OpenTab(TabMode.Read);
+
+    private bool TrySwitchTabByNumber(int digit)
     {
-        var args = new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left)
-        {
-            RoutedEvent = UIElement.MouseLeftButtonUpEvent,
-        };
-        handler(this, args);
+        if (digit is < 1 or > 7) return false;
+        OpenTab((TabMode)digit);
         return true;
     }
 
-    private void TabNote_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (!FlushNoteSave()) return;
-        _tab = TabMode.Note;
-        if (_editingTodoId == null)
-        {
-            ReloadNoteList();
-            LoadActiveNote();
-        }
-        StyleTabs();
-        UpdateNoteChrome();
-    }
-
-    private void TabTodo_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (!FlushNoteSave()) return;
-        RefreshNoteChipTitlesIfNeeded();
-        ExitTodoEditMode();
-        _tab = TabMode.Todo;
-        StyleTabs();
-        RefreshTodoScope();
-    }
-
-    private void TabMail_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (!FlushNoteSave()) return;
-        RefreshNoteChipTitlesIfNeeded();
-        ExitTodoEditMode();
-        _tab = TabMode.Mail;
-        StyleTabs();
-        _ = EnterMailTabAsync();
-    }
-
-    private void TabAgent_Click(object sender, MouseButtonEventArgs e) => OpenInputTab(TabMode.Agent);
-
-    private void TabFile_Click(object sender, MouseButtonEventArgs e) => OpenInputTab(TabMode.File);
-
-    private void OpenInputTab(TabMode tab, bool wake = false)
+    private void OpenTab(TabMode tab, bool wake = false)
     {
         if (!FlushNoteSave())
         {
             if (wake && !_expanded) ExpandFromTray(keyboard: true);
             return;
         }
-        RefreshNoteChipTitlesIfNeeded();
-        ExitTodoEditMode();
-        // 先切页再展开，避免按上一页的宽度显示一次，随后又中止动画重新定位。
+        if (tab != TabMode.Note) ExitTodoEditMode();
+        // 先按目标页宽度定位，再展开，避免打断动画。
         _tab = tab;
         StyleTabs();
-        if (wake && !_expanded)
-            ExpandFromTray(keyboard: true);
+        if (wake && !_expanded) ExpandFromTray(keyboard: true);
 
-        if (tab == TabMode.Agent)
+        switch (tab)
         {
-            FocusAgentInputSoon();
-            _ = EnterAgentTabAsync();
-            return;
+            case TabMode.Note:
+                LoadActiveNote();
+                UpdateNoteChrome();
+                break;
+            case TabMode.Todo:
+                RefreshTodoScope();
+                break;
+            case TabMode.Mail:
+                _ = EnterMailTabAsync();
+                break;
+            case TabMode.Cyber:
+                _ = EnterCyberTabAsync();
+                break;
+            case TabMode.Read:
+                _ = EnterWereadTabAsync();
+                break;
+            case TabMode.Agent:
+                FocusInputSoon(TabMode.Agent);
+                _ = EnterAgentTabAsync();
+                break;
+            case TabMode.File:
+                FocusInputSoon(TabMode.File);
+                EnsureFencesVisibleForFileTab();
+                if (FileFenceExpander is { IsExpanded: true, Content: FenceSettingsPanel settings })
+                    settings.ReloadFromDisk();
+                _ = RunFileSearchAsync();
+                break;
         }
+    }
 
-        FocusFileSearchSoon();
-        EnsureFencesVisibleForFileTab();
-        if (FileFenceExpander is { IsExpanded: true, Content: FenceSettingsPanel settings })
-            settings.ReloadFromDisk();
-        _ = RunFileSearchAsync();
+    private void PaintTab(Border border, TextBlock text, bool selected)
+    {
+        border.BorderBrush = selected ? (MediaBrush)FindResource("Accent") : MediaBrushes.Transparent;
+        text.Foreground = (MediaBrush)FindResource(selected ? "Fg" : "Muted");
+        text.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
+    }
+
+    private void StyleTabs()
+    {
+        PaintTab(TabNoteBorder, TabNoteText, _tab == TabMode.Note);
+        PaintTab(TabTodoBorder, TabTodoText, _tab == TabMode.Todo);
+        PaintTab(TabMailBorder, TabMailText, _tab == TabMode.Mail);
+        PaintTab(TabCyberBorder, TabCyberText, _tab == TabMode.Cyber);
+        PaintTab(TabWereadBorder, TabWereadText, _tab == TabMode.Read);
+        PaintTab(TabAgentBorder, TabAgentText, _tab == TabMode.Agent);
+        PaintTab(TabFileBorder, TabFileText, _tab == TabMode.File);
+
+        // 重新进入邮箱时默认显示列表，离开阅读页就可释放正文和附件控件。
+        if (_tab != TabMode.Mail && MailPanel.Visibility == Visibility.Visible && _mailView == MailView.Read)
+            ClearReadMessage();
+
+        var leaveWeread = WereadPanel.Visibility == Visibility.Visible && _tab != TabMode.Read;
+        var leaveCyber = CyberNewsPanel.Visibility == Visibility.Visible && _tab != TabMode.Cyber;
+
+        NotePanel.Visibility = _tab == TabMode.Note ? Visibility.Visible : Visibility.Collapsed;
+        TodoPanel.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;
+        MailPanel.Visibility = _tab == TabMode.Mail ? Visibility.Visible : Visibility.Collapsed;
+        CyberNewsPanel.Visibility = _tab == TabMode.Cyber ? Visibility.Visible : Visibility.Collapsed;
+        WereadPanel.Visibility = _tab == TabMode.Read ? Visibility.Visible : Visibility.Collapsed;
+        AgentPanel.Visibility = _tab == TabMode.Agent ? Visibility.Visible : Visibility.Collapsed;
+        if (_tab != TabMode.File)
+            _filePickAfterSearch = null;
+        FilePanel.Visibility = _tab == TabMode.File ? Visibility.Visible : Visibility.Collapsed;
+        // 日历只在「待办事项」显示
+        CalendarHost.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;
+        ScheduleInactiveWebViews(leaveCyber, leaveWeread);
+        if (_expanded) PlaceExpanded();
     }
 
     /// <summary>进文件页默认显示桌面围栏（电池下也允许手动拉起）。</summary>
@@ -112,7 +123,7 @@ public partial class MainWindow
         {
             if (!DesktopBoxRuntime.IsRunning)
                 DesktopBoxRuntime.TryStart(allowOnBattery: true);
-            if (DesktopBoxRuntime.IsRunning)
+            if (DesktopBoxRuntime.IsPaused)
                 DesktopBoxRuntime.SetPaused(false);
         }
         catch
@@ -172,7 +183,7 @@ public partial class MainWindow
         if (_fileHits.Count == 0) return;
         if (FileSearchList.SelectedIndex < 0 || FileSearchList.SelectedIndex >= _fileHits.Count)
             SelectFile(0);
-        OpenEverythingHitAndCollapse(_fileHits[FileSearchList.SelectedIndex]);
+        OpenEverythingHit(_fileHits[FileSearchList.SelectedIndex], collapse: true);
     }
 
     private void MoveFileSelection(int delta)
@@ -250,7 +261,7 @@ public partial class MainWindow
                 if (requestedText == _fileSearchedText && HasCurrentFileResults())
                 {
                     SelectFile(0);
-                    OpenEverythingHitAndCollapse(_fileHits[0]);
+                    OpenEverythingHit(_fileHits[0], collapse: true);
                 }
             }
         }
@@ -304,11 +315,12 @@ public partial class MainWindow
         FileSearchList.ItemsSource = hits;
     }
 
-    private void OpenEverythingHit(EverythingHit hit)
+    private void OpenEverythingHit(EverythingHit hit, bool collapse = false)
     {
         try
         {
             Process.Start(new ProcessStartInfo(hit.FullPath) { UseShellExecute = true });
+            if (collapse) Collapse();
         }
         catch (Exception ex)
         {
@@ -316,38 +328,25 @@ public partial class MainWindow
         }
     }
 
-    /// <summary>回车打开选中项后收起侧栏，把前台让给打开的文件/目录。</summary>
-    private void OpenEverythingHitAndCollapse(EverythingHit hit)
+    /// <summary>释放空闲阅读器，保留 WebView2 登录目录。</summary>
+    private void UnloadWereadWeb()
     {
-        try
+        if (_wereadWeb is not null)
         {
-            Process.Start(new ProcessStartInfo(hit.FullPath) { UseShellExecute = true });
-            Collapse();
+            try
+            {
+                WereadWebHost.Children.Remove(_wereadWeb);
+                _wereadWeb.Dispose();
+            }
+            catch { /* ignore */ }
+            _wereadWeb = null;
         }
-        catch (Exception ex)
-        {
-            FileSearchHint.Text = ShortErr(ex);
-        }
-    }
 
-    private void TabCyber_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (!FlushNoteSave()) return;
-        RefreshNoteChipTitlesIfNeeded();
-        ExitTodoEditMode();
-        _tab = TabMode.Cyber;
-        StyleTabs();
-        _ = EnterCyberTabAsync();
-    }
-
-    private void TabWeread_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (!FlushNoteSave()) return;
-        RefreshNoteChipTitlesIfNeeded();
-        ExitTodoEditMode();
-        _tab = TabMode.Read;
-        StyleTabs();
-        _ = EnterWereadTabAsync();
+        _wereadWebReady = false;
+        _wereadWebInit = null;
+        _wereadNavigated = false;
+        WereadHint.Text = "再次进入时加载微信读书。";
+        WereadHint.Visibility = Visibility.Visible;
     }
 
     private async Task EnterWereadTabAsync()
@@ -499,8 +498,8 @@ public partial class MainWindow
         AgentStatus.Text = "加载时间线…";
         await EnsureAgentTimelineAsync();
         await EnsureAgentWelcomeAsync();
-        if (ShouldKeepAgentInputFocus() && !AgentInput.IsKeyboardFocused)
-            FocusAgentInputSoon();
+        if (_tab == TabMode.Agent && ShouldKeepInputFocus() && !AgentInput.IsKeyboardFocused)
+            FocusInputSoon(TabMode.Agent);
     }
 
 }

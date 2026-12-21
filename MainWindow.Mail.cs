@@ -3,29 +3,19 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Threading;
 using DeskWidgets.Services;
-using DesktopBox;
-using Markdig;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.Wpf;
 using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
 using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
 using MediaColor = System.Windows.Media.Color;
 using Microsoft.Win32;
 using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 
@@ -95,7 +85,7 @@ public partial class MainWindow
         }
         ShowMailView(MailView.List);
         // 有缓存先秒开，过期再后台拉；无缓存才阻塞拉取
-        await ReloadMailInboxAsync(force: false);
+        await ReloadMailInboxAsync(force: false, accountLoaded: true);
     }
 
     private void SetMailStatus(string? text)
@@ -123,18 +113,9 @@ public partial class MainWindow
         MailSettingsHost.Visibility = view == MailView.Settings ? Visibility.Visible : Visibility.Collapsed;
         BtnMailRefresh.Visibility = view == MailView.List ? Visibility.Visible : Visibility.Collapsed;
 
-        void Paint(Border b, TextBlock t, bool on)
-        {
-            var accent = (MediaBrush)FindResource("Accent");
-            var muted = (MediaBrush)FindResource("Muted");
-            var fg = (MediaBrush)FindResource("Fg");
-            b.BorderBrush = on ? accent : MediaBrushes.Transparent;
-            t.Foreground = on ? fg : muted;
-            t.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
-        }
-        Paint(MailTabInbox, MailTabInboxText, view is MailView.List or MailView.Read);
-        Paint(MailTabCompose, MailTabComposeText, view == MailView.Compose);
-        Paint(MailTabSettings, MailTabSettingsText, view == MailView.Settings);
+        PaintTab(MailTabInbox, MailTabInboxText, view is MailView.List or MailView.Read);
+        PaintTab(MailTabCompose, MailTabComposeText, view == MailView.Compose);
+        PaintTab(MailTabSettings, MailTabSettingsText, view == MailView.Settings);
         UpdateMailSettingsTabVisibility();
 
         if (view == MailView.Compose)
@@ -200,7 +181,6 @@ public partial class MainWindow
         ReloadMailAccount();
         ExpandFromTray();
         if (!FlushNoteSave()) return;
-        RefreshNoteChipTitlesIfNeeded();
         ExitTodoEditMode();
         _tab = TabMode.Mail;
         StyleTabs();
@@ -303,7 +283,6 @@ public partial class MainWindow
             SetMailStatus("连接成功，已保存");
             MailCfgPassword.Password = "";
             ShowMailView(MailView.List);
-            UpdateMailSettingsTabVisibility();
         }
         catch (Exception ex)
         {
@@ -322,10 +301,10 @@ public partial class MainWindow
     private async void BtnMailRefresh_Click(object sender, RoutedEventArgs e)
         => await ReloadMailInboxAsync(force: true);
 
-    private async Task ReloadMailInboxAsync(bool force)
+    private async Task ReloadMailInboxAsync(bool force, bool accountLoaded = false)
     {
         if (_mailBusy) return;
-        ReloadMailAccount();
+        if (!accountLoaded) ReloadMailAccount();
         var account = _mail.Account;
         if (!_mail.Config.IsConfigured)
         {
@@ -337,19 +316,17 @@ public partial class MainWindow
         var hasCache = _mailCacheInbox?.Account == account;
         var cacheFresh = hasCache && DateTime.UtcNow - _mailCacheAtUtc < MailCacheTtl;
 
-        // 有缓存：立刻渲染；未强制且未过期则不再联网
+        // 缓存有效时只更新未读角标。
         if (hasCache)
         {
             RenderMailList(_mailCache);
             SetMailStatus(FormatMailListStatus(_mailCache, fromCache: true));
             if (!force && cacheFresh)
             {
-                _ = PollMailUnreadAsync(silent: true);
+                if (_unreadRequest != account) _ = RefreshUnreadAsync();
                 return;
             }
         }
-
-        if (!force && cacheFresh) return;
 
         _mailBusy = true;
         if (_mailCache.Count == 0)
@@ -372,7 +349,7 @@ public partial class MainWindow
             _mailCacheAtUtc = DateTime.UtcNow;
             RenderMailList(_mailCache);
             SetMailStatus(FormatMailListStatus(_mailCache, fromCache: false));
-            _ = PollMailUnreadAsync(silent: true);
+            _ = RefreshUnreadAsync();
         }
         catch (Exception ex)
         {
@@ -404,7 +381,6 @@ public partial class MainWindow
     {
         public string Meta => Message.Received is { } date
             ? $"{Message.From} · {date.ToLocalTime():MM-dd HH:mm}" : Message.From;
-        public bool HasPreview => !string.IsNullOrWhiteSpace(Message.Preview);
     }
 
     private void RenderMailList(IReadOnlyList<MailMessageSummary> items)
@@ -432,28 +408,32 @@ public partial class MainWindow
             await OpenMailAsync(row.Message.Key);
     }
 
-    private async Task PollMailUnreadAsync(bool silent)
+    private MailAccountIdentity? _unreadRequest;
+    private bool _unreadRefreshPending;
+
+    private async Task RefreshUnreadAsync()
     {
+        var account = _mail.Account;
+        if (_unreadRequest == account)
+        {
+            _unreadRefreshPending = true;
+            return;
+        }
+        _unreadRequest = account;
         try
         {
-            ReloadMailAccount();
-            if (!_mail.Config.IsConfigured)
+            do
             {
-                UpdateMailBadges(0);
-                return;
-            }
-            var account = _mail.Account;
-            var n = await _mail.CountUnreadAsync();
-            if (_mail.Account != account)
-                return;
-
-            UpdateMailBadges(n);
-            if (!silent && _tab == TabMode.Mail && _mailView == MailView.List)
-                SetMailStatus($"未读 {n} 封");
+                _unreadRefreshPending = false;
+                var count = await _mail.CountUnreadAsync();
+                if (_mail.Account != account) return;
+                UpdateMailBadges(count);
+            } while (_unreadRefreshPending);
         }
-        catch
+        catch { /* 保留上次成功获取的未读数 */ }
+        finally
         {
-            if (!silent) SetMailStatus("未读数刷新失败");
+            if (_unreadRequest == account) _unreadRequest = null;
         }
     }
 
@@ -516,7 +496,7 @@ public partial class MainWindow
                 }
                 break;
             }
-            _ = PollMailUnreadAsync(silent: true);
+            _ = RefreshUnreadAsync();
         }
         catch (MailSelectionExpiredException ex)
         {
@@ -989,7 +969,7 @@ public partial class MainWindow
             ShowMailView(MailView.List);
             RenderMailList(_mailCache);
             SetMailStatus("已标记为垃圾邮件");
-            _ = PollMailUnreadAsync(silent: true);
+            _ = RefreshUnreadAsync();
         }
         catch (MailSelectionExpiredException ex)
         {
@@ -1061,68 +1041,4 @@ public partial class MainWindow
         if (msg.Length > 120) msg = msg[..120] + "…";
         return msg;
     }
-
-    private void StyleTabs()
-    {
-        void Paint(Border border, TextBlock text, bool on)
-        {
-            var accent = (MediaBrush)FindResource("Accent");
-            var muted = (MediaBrush)FindResource("Muted");
-            var fg = (MediaBrush)FindResource("Fg");
-            border.BorderBrush = on ? accent : MediaBrushes.Transparent;
-            text.Foreground = on ? fg : muted;
-            text.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
-        }
-
-        Paint(TabNoteBorder, TabNoteText, _tab == TabMode.Note);
-        Paint(TabTodoBorder, TabTodoText, _tab == TabMode.Todo);
-        Paint(TabMailBorder, TabMailText, _tab == TabMode.Mail);
-        Paint(TabCyberBorder, TabCyberText, _tab == TabMode.Cyber);
-        Paint(TabWereadBorder, TabWereadText, _tab == TabMode.Read);
-        Paint(TabAgentBorder, TabAgentText, _tab == TabMode.Agent);
-        Paint(TabFileBorder, TabFileText, _tab == TabMode.File);
-
-        // 重新进入邮箱时默认显示列表，离开阅读页就可释放正文和附件控件。
-        if (_tab != TabMode.Mail && MailPanel.Visibility == Visibility.Visible && _mailView == MailView.Read)
-            ClearReadMessage();
-
-        var leaveWeread = WereadPanel.Visibility == Visibility.Visible && _tab != TabMode.Read;
-        var leaveCyber = CyberNewsPanel.Visibility == Visibility.Visible && _tab != TabMode.Cyber;
-
-        NotePanel.Visibility = _tab == TabMode.Note ? Visibility.Visible : Visibility.Collapsed;
-        TodoPanel.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;
-        MailPanel.Visibility = _tab == TabMode.Mail ? Visibility.Visible : Visibility.Collapsed;
-        CyberNewsPanel.Visibility = _tab == TabMode.Cyber ? Visibility.Visible : Visibility.Collapsed;
-        WereadPanel.Visibility = _tab == TabMode.Read ? Visibility.Visible : Visibility.Collapsed;
-        AgentPanel.Visibility = _tab == TabMode.Agent ? Visibility.Visible : Visibility.Collapsed;
-        if (_tab != TabMode.File)
-            _filePickAfterSearch = null;
-        FilePanel.Visibility = _tab == TabMode.File ? Visibility.Visible : Visibility.Collapsed;
-        // 日历只在「待办事项」显示
-        CalendarHost.Visibility = _tab == TabMode.Todo ? Visibility.Visible : Visibility.Collapsed;
-        ScheduleInactiveWebViews(leaveCyber, leaveWeread);
-        if (_expanded) PlaceExpanded();
-    }
-
-    /// <summary>释放空闲阅读器，保留 WebView2 登录目录。</summary>
-    private void UnloadWereadWeb()
-    {
-        if (_wereadWeb is not null)
-        {
-            try
-            {
-                WereadWebHost.Children.Remove(_wereadWeb);
-                _wereadWeb.Dispose();
-            }
-            catch { /* ignore */ }
-            _wereadWeb = null;
-        }
-
-        _wereadWebReady = false;
-        _wereadWebInit = null;
-        _wereadNavigated = false;
-        WereadHint.Text = "再次进入时加载微信读书。";
-        WereadHint.Visibility = Visibility.Visible;
-    }
-
 }

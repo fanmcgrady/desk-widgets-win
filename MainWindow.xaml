@@ -630,15 +630,10 @@
                                        Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
                             <TextBlock x:Name="Meta" Text="{Binding Meta}" FontSize="11"
                                        Foreground="#5C5C5C" Margin="0,3,0,0"/>
-                            <TextBlock x:Name="Preview" Text="{Binding Message.Preview}" FontSize="11.5"
-                                       Foreground="#5C5C5C" TextWrapping="Wrap" Margin="0,4,0,0"/>
                           </StackPanel>
                         </DockPanel>
                       </Border>
                       <DataTemplate.Triggers>
-                        <DataTrigger Binding="{Binding HasPreview}" Value="False">
-                          <Setter TargetName="Preview" Property="Visibility" Value="Collapsed"/>
-                        </DataTrigger>
                         <DataTrigger Binding="{Binding Message.IsRead}" Value="False">
                           <Setter TargetName="Row" Property="Background" Value="{StaticResource AccentSoft}"/>
                           <Setter TargetName="Mark" Property="Background" Value="{StaticResource Accent}"/>
@@ -646,7 +641,6 @@
                           <Setter TargetName="Subject" Property="FontWeight" Value="Bold"/>
                           <Setter TargetName="Subject" Property="Foreground" Value="{StaticResource Fg}"/>
                           <Setter TargetName="Meta" Property="Foreground" Value="{StaticResource Muted}"/>
-                          <Setter TargetName="Preview" Property="Foreground" Value="{StaticResource Muted}"/>
                         </DataTrigger>
                         <Trigger SourceName="Row" Property="IsMouseOver" Value="True">
                           <Setter TargetName="Row" Property="Background" Value="{StaticResource Hover}"/>

@@ -1,29 +1,13 @@
 using System.Collections.ObjectModel;
-using System.Diagnostics;
-using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DeskWidgets.Services;
-using DesktopBox;
-using Markdig;
 using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
 using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 
@@ -35,21 +19,10 @@ public partial class MainWindow
 
     private void StyleCyberModeTabs()
     {
-        var accent = (MediaBrush)FindResource("Accent");
-        var muted = (MediaBrush)FindResource("Muted");
-        var fg = (MediaBrush)FindResource("Fg");
-        var hot = _cyberListMode == CyberListMode.Hot;
-        var fav = _cyberListMode == CyberListMode.Fav;
         var sources = _cyberListMode == CyberListMode.Sources;
-        CyberModeHotBorder.BorderBrush = hot ? accent : MediaBrushes.Transparent;
-        CyberModeHotText.Foreground = hot ? fg : muted;
-        CyberModeHotText.FontWeight = hot ? FontWeights.SemiBold : FontWeights.Normal;
-        CyberModeFavBorder.BorderBrush = fav ? accent : MediaBrushes.Transparent;
-        CyberModeFavText.Foreground = fav ? fg : muted;
-        CyberModeFavText.FontWeight = fav ? FontWeights.SemiBold : FontWeights.Normal;
-        CyberModeSourceBorder.BorderBrush = sources ? accent : MediaBrushes.Transparent;
-        CyberModeSourceText.Foreground = sources ? fg : muted;
-        CyberModeSourceText.FontWeight = sources ? FontWeights.SemiBold : FontWeights.Normal;
+        PaintTab(CyberModeHotBorder, CyberModeHotText, _cyberListMode == CyberListMode.Hot);
+        PaintTab(CyberModeFavBorder, CyberModeFavText, _cyberListMode == CyberListMode.Fav);
+        PaintTab(CyberModeSourceBorder, CyberModeSourceText, sources);
         CyberNewsBody.Visibility = sources ? Visibility.Collapsed : Visibility.Visible;
         CyberSourceHost.Visibility = sources ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -215,24 +188,6 @@ public partial class MainWindow
         if (list.Count == 0) return;
         var first = list.FirstOrDefault(i => !_cyberNews.IsRead(i)) ?? list[0];
         OpenCyberNewsDetail(first, dismissFromHot: false);
-    }
-
-    private async Task PollCyberNewsAsync(bool silent)
-    {
-        try
-        {
-            // 静默/整点遵守拉取间隔；手动刷新走 RefreshCyberNewsAsync(force: true)
-            await _cyberNews.RefreshAsync(force: false);
-            UpdateCyberBadge();
-            // 停留在热点页时刷新列表（手动/整点共用）
-            if (_tab == TabMode.Cyber && _cyberListMode == CyberListMode.Hot
-                && (!silent || !_cyberNewsLoading))
-                ShowCyberHotList();
-        }
-        catch
-        {
-            if (!silent) CyberNewsHint.Text = "拉取失败";
-        }
     }
 
     private void UpdateCyberBadge()

@@ -19,11 +19,6 @@ public partial class ZoneView : System.Windows.Controls.UserControl
     private ExplorerBrowserHost? _shellHost;
     private bool _shellEnsureQueued;
 
-    public string ZoneId => _zone?.Id ?? "";
-
-    /// <summary>当前 Shell 视图 HWND（供主窗转发滚轮/侧键）。</summary>
-    public IntPtr ShellHostHwnd => _shellHost?.ViewHwnd ?? IntPtr.Zero;
-
     public ZoneView()
     {
         InitializeComponent();
@@ -40,22 +35,6 @@ public partial class ZoneView : System.Windows.Controls.UserControl
 
     internal void ForwardMouseWheel(int msg, IntPtr wParam, IntPtr lParam) =>
         _shellHost?.ForwardMouseWheel(msg, wParam, lParam);
-
-    internal bool TryGoBack()
-    {
-        if (_shellHost is null || !_shellHost.CanGoBack)
-            return false;
-        _shellHost.GoBack();
-        return true;
-    }
-
-    internal bool TryGoForward()
-    {
-        if (_shellHost is null || !_shellHost.CanGoForward)
-            return false;
-        _shellHost.GoForward();
-        return true;
-    }
 
     public void Bind(ZoneConfig zone, string dropMode)
     {

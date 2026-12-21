@@ -27,15 +27,6 @@ internal sealed class DesktopAutoSortService : IDisposable
         _fenceRoot = Path.GetFullPath(AppConfig.DefaultRoot);
     }
 
-    public bool IsEnabled
-    {
-        get
-        {
-            lock (_gate)
-                return _watcher != null;
-        }
-    }
-
     public void Start()
     {
         lock (_gate)

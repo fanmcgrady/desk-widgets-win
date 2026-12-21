@@ -1,28 +1,8 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
-using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
 using DeskWidgets.Services;
-using DesktopBox;
-using Markdig;
-using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
-using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 

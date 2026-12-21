@@ -30,7 +30,6 @@ public sealed record MailMessageSummary
     public required MailMessageKey Key { get; init; }
     public string Subject { get; init; } = "";
     public string From { get; init; } = "";
-    public string Preview { get; init; } = "";
     public DateTimeOffset? Received { get; init; }
     public bool IsRead { get; init; }
 }
@@ -78,39 +77,31 @@ public sealed class ImapSmtpMailService
         var identity = IdentifyInbox(config, inbox);
         if (identity.UidValidity == 0) throw new MailSelectionExpiredException();
 
-        // 只拉信封 + 预览，避免每封都 GetMessage（川大邮箱会很慢）
-        var uids = await inbox.SearchAsync(SearchQuery.All, ct).ConfigureAwait(false);
-        if (uids.Count == 0)
+        // 按序号只取最近的信封，打开邮件仍用 UID 和 UIDVALIDITY 校验身份。
+        var count = inbox.Count;
+        if (count == 0 || top <= 0)
         {
             await client.DisconnectAsync(true, ct).ConfigureAwait(false);
             return new MailInboxSnapshot(identity, Array.Empty<MailMessageSummary>());
         }
 
-        var take = uids.Count <= top
-            ? uids.Reverse().ToList()
-            : uids.Skip(uids.Count - top).Reverse().ToList();
+        var start = Math.Max(0, count - top);
+        var fetched = await inbox.FetchAsync(start, count - 1,
+            MessageSummaryItems.UniqueId | MessageSummaryItems.Envelope |
+            MessageSummaryItems.Flags | MessageSummaryItems.InternalDate, ct).ConfigureAwait(false);
 
-        // 只拉信封，列表秒开；点开后再下正文
-        var fetched = await inbox.FetchAsync(
-            take,
-            MessageSummaryItems.UniqueId
-            | MessageSummaryItems.Envelope
-            | MessageSummaryItems.Flags
-            | MessageSummaryItems.InternalDate,
-            ct).ConfigureAwait(false);
-
-        var byUid = fetched.ToDictionary(x => x.UniqueId);
-        var summaries = new List<MailMessageSummary>(take.Count);
-        foreach (var uid in take)
+        var summaries = new List<MailMessageSummary>(count - start);
+        foreach (var s in fetched.OrderByDescending(m => m.Index))
         {
-            if (!byUid.TryGetValue(uid, out var s)) continue;
+            // 服务器可能同时返回其他邮件的标记更新。
+            if (s.Index < start || s.Index >= count || !s.UniqueId.IsValid ||
+                (s.Fields & MessageSummaryItems.Envelope) == 0) continue;
             var subject = s.Envelope?.Subject;
             summaries.Add(new MailMessageSummary
             {
-                Key = new MailMessageKey(identity, uid),
+                Key = new MailMessageKey(identity, s.UniqueId),
                 Subject = string.IsNullOrWhiteSpace(subject) ? "(无主题)" : subject.Trim(),
                 From = FormatMailbox(s.Envelope?.From?.Mailboxes.FirstOrDefault()),
-                Preview = "",
                 Received = s.InternalDate ?? s.Envelope?.Date,
                 IsRead = s.Flags?.HasFlag(MessageFlags.Seen) == true,
             });
@@ -417,8 +408,6 @@ public sealed class ImapSmtpMailService
         await client.DisconnectAsync(true, ct).ConfigureAwait(false);
         return unseen.Count;
     }
-
-    public Task TestAsync(CancellationToken ct = default) => TestAsync(_cfg, ct);
 
     public async Task TestAsync(MailAccountConfig config, CancellationToken ct = default)
     {

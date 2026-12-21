@@ -1,28 +1,10 @@
-using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
-using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
-using System.Windows.Threading;
 using DeskWidgets.Services;
-using DesktopBox;
 using Markdig;
 using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
-using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 
@@ -104,15 +86,12 @@ public partial class MainWindow
         await Task.WhenAll(resolveTask, skillsTask);
 
         var path = _agent.ResolveAgentPath();
-        var skills = (await skillsTask)
-            .Select(s => new { id = s.Id, summary = s.Summary })
-            .ToList();
         PostAgentUi(new
         {
             op = "welcome",
             ready = path != null,
             workspace = ws,
-            skills,
+            skills = await skillsTask,
         });
         _agentWelcomeShown = true;
         if (!AgentTimeline.IsVisible) _ = SuspendHiddenWebViewAsync(AgentTimeline);
@@ -148,7 +127,7 @@ public partial class MainWindow
         PostAgentUi(new { op = "clear" });
         _agent.Refresh();
         await EnsureAgentWelcomeAsync();
-        FocusAgentInputSoon();
+        if (_tab == TabMode.Agent) FocusInputSoon(TabMode.Agent);
     }
 
     private void BtnAgentStop_Click(object sender, RoutedEventArgs e)

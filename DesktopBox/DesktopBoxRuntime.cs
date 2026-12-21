@@ -187,8 +187,6 @@ public static class DesktopBoxRuntime
         _autoSort?.SetRuntimeEnabled(enabled);
     }
 
-    public static bool IsAutoSortEnabled => _autoSort?.IsEnabled ?? (LoadConfig().AutoSort?.Enabled ?? false);
-
     public static void PreviewZones() => _main?.PreviewZones(TimeSpan.Zero);
 
     /// <summary>系统休眠前：停底栏采样。</summary>

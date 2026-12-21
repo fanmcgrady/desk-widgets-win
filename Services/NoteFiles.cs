@@ -110,32 +110,8 @@ public sealed class NoteFiles
         }
     }
 
-    public void Delete(string noteId)
+    public void OpenInNotepad(string noteId)
     {
-        try
-        {
-            var path = PathFor(noteId);
-            if (File.Exists(path)) File.Delete(path);
-        }
-        catch { /* ignore */ }
-        try
-        {
-            var oldTxt = LegacyIdTxtPathFor(noteId);
-            if (File.Exists(oldTxt)) File.Delete(oldTxt);
-        }
-        catch { /* ignore */ }
-        try
-        {
-            var legacy = LegacyMarkdownPathFor(noteId);
-            if (File.Exists(legacy)) File.Delete(legacy);
-        }
-        catch { /* ignore */ }
-    }
-
-    public void OpenInNotepad(string noteId, string? seedBody = null)
-    {
-        if (seedBody != null || Read(noteId) == null)
-            Write(noteId, seedBody ?? "");
         Process.Start(new ProcessStartInfo
         {
             FileName = "notepad.exe",
@@ -162,37 +138,46 @@ public sealed class NoteFiles
         return watcher;
     }
 
-    public static string TitleFromBody(string body)
+    // 只读到第一行非空文字。保存长笔记时无需拆分全文。
+    private static ReadOnlySpan<char> FirstTitle(string text, out int rest)
     {
-        foreach (var raw in (body ?? "").Replace("\r\n", "\n").Split('\n'))
+        rest = 0;
+        while (rest < text.Length)
         {
-            var line = raw.Trim();
-            if (line.Length == 0) continue;
-            return line.Length > 24 ? line[..24] + "…" : line;
+            var start = rest;
+            var end = text.IndexOf('\n', start);
+            rest = end < 0 ? text.Length : end + 1;
+            var line = text.AsSpan(start, (end < 0 ? text.Length : end) - start).Trim();
+            if (!line.IsEmpty) return line;
         }
-        return "未命名笔记";
+        return default;
     }
 
-    /// <summary>第一行=标题，其余=备注。</summary>
+    public static string TitleFromBody(string body)
+    {
+        var title = FirstTitle(body, out _);
+        if (title.IsEmpty) return "未命名笔记";
+        return title.Length > 24 ? string.Concat(title[..24], "…") : title.ToString();
+    }
+
+    /// <summary>仅去掉备注前后的空白行，保留正文缩进和行尾空格。</summary>
     public static (string Title, string Body) SplitTitleBody(string text)
     {
-        var lines = (text ?? "").Replace("\r\n", "\n").Split('\n');
-        string? title = null;
-        var rest = new List<string>();
-        foreach (var line in lines)
+        var title = FirstTitle(text, out var start);
+        if (title.IsEmpty) return ("未命名", "");
+        var rest = text.AsSpan(start);
+        var trimmed = rest.Trim();
+        if (trimmed.IsEmpty) return (title.ToString(), "");
+        var first = rest[..(rest.Length - rest.TrimStart().Length)].LastIndexOf('\n') + 1;
+        var last = rest.TrimEnd().Length;
+        var end = rest[last..].IndexOf('\n');
+        if (end < 0) last = rest.Length;
+        else
         {
-            if (title == null)
-            {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                title = line.Trim();
-            }
-            else rest.Add(line);
+            last += end;
+            if (rest[last - 1] == '\r') last--;
         }
-        while (rest.Count > 0 && string.IsNullOrWhiteSpace(rest[0]))
-            rest.RemoveAt(0);
-        while (rest.Count > 0 && string.IsNullOrWhiteSpace(rest[^1]))
-            rest.RemoveAt(rest.Count - 1);
-        return (string.IsNullOrWhiteSpace(title) ? "未命名" : title, string.Join("\n", rest));
+        return (title.ToString(), rest[first..last].ToString().Replace("\r\n", "\n"));
     }
 
     public static string JoinTitleBody(string title, string? body)

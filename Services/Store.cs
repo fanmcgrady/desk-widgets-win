@@ -16,14 +16,6 @@ public sealed class TodoItem
     public bool Deleted { get; set; }
 }
 
-public sealed class NoteItem
-{
-    public string Id { get; set; } = "";
-    public string Title { get; set; } = "";
-    public string Body { get; set; } = "";
-    public long UpdatedAt { get; set; }
-}
-
 public sealed class Store
 {
     private readonly string _dbPath;
@@ -243,22 +235,56 @@ public sealed class Store
     private static long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    public IReadOnlyList<TodoItem> ListTodos(bool includeDone)
+    // 列表只取当前日期的展示字段。隐藏已完成项时只统计数量，不读它们的正文。
+    public (List<TodoItem> Items, int Total, int Done) ReadTodoScope(string? day, bool showDone)
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
-        cmd.CommandText = includeDone
-            ? """
-              SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms
-              FROM todos WHERE deleted=0
-              ORDER BY done ASC, sort_order ASC, updated_at DESC
-              """
-            : """
-              SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms
-              FROM todos WHERE deleted=0 AND done=0
-              ORDER BY sort_order ASC, updated_at DESC
-              """;
-        return ReadTodos(cmd);
+        cmd.CommandText =
+            """
+            SELECT id, title, CASE WHEN done=0 OR $show THEN body END, done, due_date
+            FROM todos WHERE deleted=0 AND ($day IS NULL OR due_date=$day)
+            ORDER BY done, sort_order, updated_at DESC
+            """;
+        cmd.Parameters.AddWithValue("$day", (object?)day ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$show", showDone);
+        using var r = cmd.ExecuteReader();
+        var items = new List<TodoItem>();
+        var total = 0;
+        var done = 0;
+        while (r.Read())
+        {
+            total++;
+            if (r.GetBoolean(3))
+            {
+                done++;
+                if (!showDone) continue;
+            }
+            items.Add(ReadTodo(r));
+        }
+        return (items, total, done);
+    }
+
+    private static TodoItem ReadTodo(SqliteDataReader r) => new()
+    {
+        Id = r.GetString(0),
+        Title = r.GetString(1),
+        Body = r.IsDBNull(2) ? "" : r.GetString(2),
+        Done = r.GetBoolean(3),
+        DueDate = r.IsDBNull(4) ? null : r.GetString(4),
+    };
+
+    private const string SyncColumns =
+        "id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted";
+
+    private static TodoItem ReadSyncTodo(SqliteDataReader r)
+    {
+        var todo = ReadTodo(r);
+        todo.UpdatedAt = r.GetInt64(5);
+        todo.GraphId = r.IsDBNull(6) ? null : r.GetString(6);
+        todo.GraphModifiedMs = r.GetInt64(7);
+        todo.Deleted = r.GetBoolean(8);
+        return todo;
     }
 
     /// <summary>含已删除，供同步推送远端删除。</summary>
@@ -266,117 +292,27 @@ public sealed class Store
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-            FROM todos WHERE sync_delete_blocked=0
-            ORDER BY updated_at ASC
-            """;
-        var list = new List<TodoItem>();
+        cmd.CommandText = $"SELECT {SyncColumns} FROM todos WHERE sync_delete_blocked=0 ORDER BY updated_at";
         using var r = cmd.ExecuteReader();
-        while (r.Read())
-        {
-            list.Add(new TodoItem
-            {
-                Id = r.GetString(0),
-                Title = r.GetString(1),
-                Body = r.IsDBNull(2) ? "" : r.GetString(2),
-                Done = r.GetInt64(3) != 0,
-                DueDate = r.IsDBNull(4) ? null : r.GetString(4),
-                UpdatedAt = r.GetInt64(5),
-                GraphId = r.IsDBNull(6) ? null : r.GetString(6),
-                GraphModifiedMs = r.GetInt64(7),
-                Deleted = r.GetInt64(8) != 0,
-            });
-        }
+        var list = new List<TodoItem>();
+        while (r.Read()) list.Add(ReadSyncTodo(r));
         return list;
     }
 
-    private static List<TodoItem> ReadTodos(SqliteCommand cmd)
-    {
-        var list = new List<TodoItem>();
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
-        {
-            list.Add(new TodoItem
-            {
-                Id = r.GetString(0),
-                Title = r.GetString(1),
-                Body = r.IsDBNull(2) ? "" : r.GetString(2),
-                Done = r.GetInt64(3) != 0,
-                DueDate = r.IsDBNull(4) ? null : r.GetString(4),
-                UpdatedAt = r.GetInt64(5),
-                GraphId = r.IsDBNull(6) ? null : r.GetString(6),
-                GraphModifiedMs = r.GetInt64(7),
-            });
-        }
-        return list;
-    }
+    public TodoItem? FindById(string id) => FindTodo(id, byGraphId: false);
 
-    public TodoItem? GetTodo(string id)
+    public TodoItem? FindByGraphId(string graphId) => FindTodo(graphId, byGraphId: true);
+
+    private TodoItem? FindTodo(string id, bool byGraphId)
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms
-            FROM todos WHERE id=$id AND deleted=0 LIMIT 1
-            """;
-        cmd.Parameters.AddWithValue("$id", id);
-        var list = ReadTodos(cmd);
-        return list.Count == 0 ? null : list[0];
-    }
-
-    public TodoItem? FindById(string id)
-    {
-        using var con = Open();
-        using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-            FROM todos WHERE id=$id LIMIT 1
-            """;
+        cmd.CommandText = byGraphId
+            ? $"SELECT {SyncColumns} FROM todos WHERE graph_id=$id ORDER BY deleted, updated_at DESC LIMIT 1"
+            : $"SELECT {SyncColumns} FROM todos WHERE id=$id LIMIT 1";
         cmd.Parameters.AddWithValue("$id", id);
         using var r = cmd.ExecuteReader();
-        if (!r.Read()) return null;
-        return new TodoItem
-        {
-            Id = r.GetString(0),
-            Title = r.GetString(1),
-            Body = r.IsDBNull(2) ? "" : r.GetString(2),
-            Done = r.GetInt64(3) != 0,
-            DueDate = r.IsDBNull(4) ? null : r.GetString(4),
-            UpdatedAt = r.GetInt64(5),
-            GraphId = r.IsDBNull(6) ? null : r.GetString(6),
-            GraphModifiedMs = r.GetInt64(7),
-            Deleted = r.GetInt64(8) != 0,
-        };
-    }
-
-    public TodoItem? FindByGraphId(string graphId)
-    {
-        using var con = Open();
-        using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            SELECT id, title, body, done, due_date, updated_at, graph_id, graph_modified_ms, deleted
-            FROM todos WHERE graph_id=$gid ORDER BY deleted, updated_at DESC LIMIT 1
-            """;
-        cmd.Parameters.AddWithValue("$gid", graphId);
-        using var r = cmd.ExecuteReader();
-        if (!r.Read()) return null;
-        return new TodoItem
-        {
-            Id = r.GetString(0),
-            Title = r.GetString(1),
-            Body = r.IsDBNull(2) ? "" : r.GetString(2),
-            Done = r.GetInt64(3) != 0,
-            DueDate = r.IsDBNull(4) ? null : r.GetString(4),
-            UpdatedAt = r.GetInt64(5),
-            GraphId = r.IsDBNull(6) ? null : r.GetString(6),
-            GraphModifiedMs = r.GetInt64(7),
-            Deleted = r.GetInt64(8) != 0,
-        };
+        return r.Read() ? ReadSyncTodo(r) : null;
     }
 
     public string AddTodo(string title, string? dueDate, string body = "")
@@ -440,30 +376,56 @@ public sealed class Store
         cmd.ExecuteNonQuery();
     }
 
-    /// <summary>按给定 id 顺序写回未完成项的 sort_order（下标即顺序）。</summary>
-    public void ReorderTodos(IReadOnlyList<string> orderedIds)
+    /// <summary>在未完成项中移动一行，按日筛选时保留其他日期的位置。</summary>
+    public int? MoveTodo(string id, int insert, string? day)
     {
-        if (orderedIds == null || orderedIds.Count == 0) return;
         using var con = Open();
         using var tx = con.BeginTransaction();
-        var ts = NowMs();
-        for (var i = 0; i < orderedIds.Count; i++)
+        using var cmd = con.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText =
+            """
+            SELECT id, sort_order, due_date FROM todos WHERE deleted=0 AND done=0
+            ORDER BY sort_order, updated_at DESC
+            """;
+        var rows = new List<(string Id, long Order)>();
+        var slots = new List<int>();
+        var from = -1;
+        using (var r = cmd.ExecuteReader())
         {
-            var id = orderedIds[i];
-            if (string.IsNullOrWhiteSpace(id)) continue;
-            using var cmd = con.CreateCommand();
-            cmd.Transaction = tx;
-            cmd.CommandText =
-                """
-                UPDATE todos SET sort_order=$ord, updated_at=$ts
-                WHERE id=$id AND deleted=0 AND done=0
-                """;
-            cmd.Parameters.AddWithValue("$ord", i);
-            cmd.Parameters.AddWithValue("$ts", ts);
-            cmd.Parameters.AddWithValue("$id", id);
+            while (r.Read())
+            {
+                var key = r.GetString(0);
+                if (day == null || (!r.IsDBNull(2) && r.GetString(2) == day))
+                {
+                    if (key == id) from = slots.Count;
+                    slots.Add(rows.Count);
+                }
+                rows.Add((key, r.GetInt64(1)));
+            }
+        }
+        if (from < 0) return null;
+        var to = Math.Clamp(insert > from ? insert - 1 : insert, 0, slots.Count - 1);
+        if (to == from) return null;
+        var moved = rows[slots[from]];
+        var step = Math.Sign(to - from);
+        for (var i = from; i != to; i += step)
+            rows[slots[i]] = rows[slots[i + step]];
+        rows[slots[to]] = moved;
+
+        // 顺序只在本地使用，不修改微软同步用的内容时间戳。
+        cmd.CommandText = "UPDATE todos SET sort_order=$ord WHERE id=$id";
+        var order = cmd.Parameters.Add("$ord", SqliteType.Integer);
+        var keyParam = cmd.Parameters.Add("$id", SqliteType.Text);
+        for (var i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Order == i) continue;
+            order.Value = i;
+            keyParam.Value = rows[i].Id;
             cmd.ExecuteNonQuery();
         }
         tx.Commit();
+        return to;
     }
 
     public void DeleteTodo(string id, long? expectedUpdatedAt = null)
@@ -587,73 +549,26 @@ public sealed class Store
         return map;
     }
 
-    // ----- topic notes -----
-    public IReadOnlyList<NoteItem> ListNotes()
+    public string? GetNoteBody(string id)
     {
         using var con = Open();
         using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            SELECT id, title, body, updated_at FROM notes
-            WHERE deleted=0
-            ORDER BY updated_at DESC
-            """;
-        var list = new List<NoteItem>();
-        using var r = cmd.ExecuteReader();
-        while (r.Read())
-        {
-            list.Add(new NoteItem
-            {
-                Id = r.GetString(0),
-                Title = r.GetString(1),
-                Body = r.GetString(2),
-                UpdatedAt = r.GetInt64(3),
-            });
-        }
-        return list;
-    }
-
-    public NoteItem? GetNote(string id)
-    {
-        using var con = Open();
-        using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            SELECT id, title, body, updated_at FROM notes
-            WHERE id=$id AND deleted=0 LIMIT 1
-            """;
+        cmd.CommandText = "SELECT body FROM notes WHERE id=$id AND deleted=0";
         cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    public (string Id, string Body)? LatestNote()
+    {
+        using var con = Open();
+        using var cmd = con.CreateCommand();
+        cmd.CommandText = "SELECT id, body FROM notes WHERE deleted=0 ORDER BY updated_at DESC LIMIT 1";
         using var r = cmd.ExecuteReader();
-        if (!r.Read()) return null;
-        return new NoteItem
-        {
-            Id = r.GetString(0),
-            Title = r.GetString(1),
-            Body = r.GetString(2),
-            UpdatedAt = r.GetInt64(3),
-        };
+        return r.Read() ? (r.GetString(0), r.GetString(1)) : null;
     }
 
-    public NoteItem CreateNote(string? title = null, string? body = null) =>
-        UpsertNote(NewId(), title, body);
-
-    /// <summary>按固定 id 确保一条笔记存在（单文档模式用）。</summary>
-    public NoteItem EnsureNote(string id, string? title = null, string? body = null)
+    public void SaveNote(string id, string body)
     {
-        var existing = GetNote(id);
-        if (existing is not null) return existing;
-        return UpsertNote(id, title, body);
-    }
-
-    private NoteItem UpsertNote(string id, string? title, string? body)
-    {
-        var note = new NoteItem
-        {
-            Id = id,
-            Title = string.IsNullOrWhiteSpace(title) ? "未命名笔记" : title.Trim(),
-            Body = body ?? "",
-            UpdatedAt = NowMs(),
-        };
         using var con = Open();
         using var cmd = con.CreateCommand();
         cmd.CommandText =
@@ -661,31 +576,11 @@ public sealed class Store
             INSERT INTO notes(id, title, body, updated_at, deleted)
             VALUES($id,$title,$body,$ts,0)
             ON CONFLICT(id) DO UPDATE SET
-              title=excluded.title,
-              body=excluded.body,
-              updated_at=excluded.updated_at,
-              deleted=0
-            """;
-        cmd.Parameters.AddWithValue("$id", note.Id);
-        cmd.Parameters.AddWithValue("$title", note.Title);
-        cmd.Parameters.AddWithValue("$body", note.Body);
-        cmd.Parameters.AddWithValue("$ts", note.UpdatedAt);
-        cmd.ExecuteNonQuery();
-        return note;
-    }
-
-    public void SaveNote(string id, string title, string body)
-    {
-        using var con = Open();
-        using var cmd = con.CreateCommand();
-        cmd.CommandText =
-            """
-            UPDATE notes SET title=$title, body=$body, updated_at=$ts, deleted=0
-            WHERE id=$id
+              title=excluded.title, body=excluded.body, updated_at=excluded.updated_at, deleted=0
             """;
         cmd.Parameters.AddWithValue("$id", id);
-        cmd.Parameters.AddWithValue("$title", string.IsNullOrWhiteSpace(title) ? "未命名笔记" : title.Trim());
-        cmd.Parameters.AddWithValue("$body", body ?? "");
+        cmd.Parameters.AddWithValue("$title", NoteFiles.TitleFromBody(body));
+        cmd.Parameters.AddWithValue("$body", body);
         cmd.Parameters.AddWithValue("$ts", NowMs());
         cmd.ExecuteNonQuery();
     }

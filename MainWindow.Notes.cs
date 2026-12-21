@@ -1,28 +1,9 @@
-using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
 using DeskWidgets.Services;
-using DesktopBox;
-using Markdig;
-using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
-using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 
@@ -36,74 +17,47 @@ public partial class MainWindow
         BtnAddTodoFromNote.Content = _editingTodoId != null ? "完成编辑" : "加入待办";
     }
 
-    private void EnsureActiveNote()
-    {
-        if (_store.GetNote(ScratchNoteId) is not null)
-            return;
-
-        // 首次启用单文档：把最近一条旧笔记正文迁过来
-        string body = "";
-        var others = _store.ListNotes();
-        if (others.Count > 0)
-        {
-            body = _notes.Read(others[0].Id) ?? others[0].Body;
-        }
-
-        _store.EnsureNote(ScratchNoteId, NoteFiles.TitleFromBody(body), body);
-    }
-
     private void BtnAddTodoFromNote_Click(object sender, RoutedEventArgs e)
     {
         if (!FlushNoteSave() || NoteEdit.IsReadOnly) return;
 
         if (_editingTodoId != null)
         {
-            // 完成编辑 → 回待办
-            ExitTodoEditMode();
-            _tab = TabMode.Todo;
-            StyleTabs();
-            RebuildCalendar();
-            ReloadTodos();
+            OpenTab(TabMode.Todo);
             return;
         }
 
         var text = NoteEdit.Text ?? "";
         var (title, body) = NoteFiles.SplitTitleBody(text);
-        if (string.IsNullOrWhiteSpace(title)) return;
 
-        var today = DateTime.Today.ToString("yyyy-MM-dd");
-        _store.AddTodo(title, today, body);
-        _selected = DateTime.Today;
-        _year = _selected.Year;
-        _month = _selected.Month;
+        var today = DateTime.Today;
+        _store.AddTodo(title, today.ToString("yyyy-MM-dd"), body);
+        _selected = today;
+        _year = today.Year;
+        _month = today.Month;
         _filterByDay = true;
-        _tab = TabMode.Todo;
-        StyleTabs();
-        RebuildCalendar();
-        UpdateDueHint();
-        UpdateTodoPlaceholder();
-        ReloadTodos();
+        OpenTab(TabMode.Todo);
         _ = TrySyncSilentAsync();
-    }
-
-    private void ReloadNoteList()
-    {
-        // 单文档：不再渲染标题 chip
     }
 
     private void LoadActiveNote()
     {
         if (_editingTodoId != null || _noteDirty) return;
-        NoteItem? backup = null;
+        string? backup = null;
         try
         {
-            EnsureActiveNote();
-            backup = _store.GetNote(ScratchNoteId);
+            backup = _store.GetNoteBody(ScratchNoteId);
+            if (backup == null)
+            {
+                // 首次启用单文档时只迁移最近一条旧笔记。
+                backup = _store.LatestNote() is { } old ? _notes.Read(old.Id) ?? old.Body : "";
+                _store.SaveNote(ScratchNoteId, backup);
+            }
             var file = _notes.Read(ScratchNoteId);
-            SetNoteText(file ?? backup?.Body ?? "");
+            SetNoteText(file ?? backup);
             SetNoteStatus(null);
 
-            if (file != null && NormalizeNewlines(file) != NormalizeNewlines(backup?.Body ?? ""))
+            if (file != null && !SameNoteText(file, backup))
             {
                 _noteDirty = true;
                 FlushNoteSave();
@@ -111,7 +65,7 @@ public partial class MainWindow
         }
         catch (Exception ex)
         {
-            SetNoteText(backup?.Body ?? "");
+            SetNoteText(backup ?? "");
             NoteEdit.IsReadOnly = true;
             SetNoteStatus("读取笔记失败，按 Ctrl+S 重试 · " + ShortErr(ex));
         }
@@ -122,7 +76,8 @@ public partial class MainWindow
         _noteLoading = true;
         try
         {
-            NoteEdit.Text = text;
+            if (!SameNoteText(text, NoteEdit.Text))
+                NoteEdit.Text = text;
             NoteEdit.IsReadOnly = false;
         }
         finally { _noteLoading = false; }
@@ -197,7 +152,7 @@ public partial class MainWindow
         if (_noteSaveTimer == null)
         {
             _noteSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
-            _noteSaveTimer.Tick += NoteSaveTick;
+            _noteSaveTimer.Tick += (_, _) => FlushNoteSave();
         }
         _noteSaveTimer.Stop();
         _noteSaveTimer.Start();
@@ -285,18 +240,6 @@ public partial class MainWindow
         }
     }
 
-    private void NoteSaveTick(object? sender, EventArgs e)
-    {
-        _noteSaveTimer?.Stop();
-        // 编辑中只写库/文件，不刷新标题 chip，避免列表重排导致正文跳动
-        FlushNoteSave();
-    }
-
-    private void RefreshNoteChipTitlesIfNeeded()
-    {
-        // 单文档：无标题 chip
-    }
-
     private bool FlushNoteSave()
     {
         _noteSaveTimer?.Stop();
@@ -320,7 +263,7 @@ public partial class MainWindow
             }
             else
             {
-                _store.SaveNote(fileId, NoteFiles.TitleFromBody(body), body);
+                _store.SaveNote(fileId, body);
             }
 
             _noteDirty = false;
@@ -351,10 +294,12 @@ public partial class MainWindow
             {
                 if (_noteWatchedFileId != fileId || _noteDirty) return;
 
-                _noteReloadDebounce ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                if (_noteReloadDebounce == null)
+                {
+                    _noteReloadDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                    _noteReloadDebounce.Tick += NoteReloadTick;
+                }
                 _noteReloadDebounce.Stop();
-                _noteReloadDebounce.Tick -= NoteReloadTick;
-                _noteReloadDebounce.Tick += NoteReloadTick;
                 _noteReloadDebounce.Start();
             });
         });
@@ -377,7 +322,7 @@ public partial class MainWindow
         try
         {
             var text = _notes.Read(fileId);
-            if (text == null || NormalizeNewlines(text) == NormalizeNewlines(NoteEdit.Text))
+            if (text == null || SameNoteText(text, NoteEdit.Text))
                 return;
 
             var caret = NoteEdit.CaretIndex;
@@ -392,7 +337,23 @@ public partial class MainWindow
         }
     }
 
-    private static string NormalizeNewlines(string s) =>
-        (s ?? "").Replace("\r\n", "\n").Replace('\r', '\n');
+    private static bool SameNoteText(string left, string right)
+    {
+        if (left == right) return true;
+        // WPF 可能将换行转换为 CRLF。比较时不创建整篇笔记的副本。
+        int i = 0, j = 0;
+        while (i < left.Length && j < right.Length)
+        {
+            if (Next(left, ref i) != Next(right, ref j)) return false;
+        }
+        return i == left.Length && j == right.Length;
 
+        static char Next(string text, ref int index)
+        {
+            var c = text[index++];
+            if (c != '\r') return c;
+            if (index < text.Length && text[index] == '\n') index++;
+            return '\n';
+        }
+    }
 }

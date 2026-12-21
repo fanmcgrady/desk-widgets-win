@@ -1,28 +1,13 @@
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using DeskWidgets.Services;
-using DesktopBox;
-using Markdig;
-using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
 using MediaBrush = System.Windows.Media.Brush;
 using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
 using WpfCursors = System.Windows.Input.Cursors;
 using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
-using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
 
@@ -81,24 +66,26 @@ public partial class MainWindow
     {
         CancelTodoDrag();
         UpdateTodoSectionHeader();
-        var day = _selected.ToString("yyyy-MM-dd");
-        var scope = _store.ListTodos(true).Where(t => !_filterByDay || t.DueDate == day).ToList();
-        var items = _showDone ? scope : scope.Where(t => !t.Done).ToList();
-        var done = scope.Count(t => t.Done);
-        TodoProgress.Text = $"{scope.Count} 项 · 已完成 {done}";
+        var day = _filterByDay ? _selected.ToString("yyyy-MM-dd") : null;
+        var (items, total, done) = _store.ReadTodoScope(day, _showDone);
+        TodoProgress.Text = $"{total} 项 · 已完成 {done}";
 
         if (items.Count == 0)
         {
+            var hint = total > 0 ? "待办均已完成，可勾选显示" : _filterByDay ? "这天还没有任务" : "暂无任务，在下方添加";
+            if (TodoList.Children.Count == 1 && TodoList.Children[0] is Grid { Tag: string previous } && previous == hint)
+                return;
             TodoList.Children.Clear();
             // 空状态居中，避免贴左或莫名缩进
             TodoList.Children.Add(new Grid
             {
+                Tag = hint,
                 MinHeight = 96,
                 Children =
                 {
                     new TextBlock
                     {
-                        Text = scope.Count > 0 ? "待办均已完成，可勾选显示" : _filterByDay ? "这天还没有任务" : "暂无任务，在下方添加",
+                        Text = hint,
                         Foreground = (MediaBrush)FindResource("Muted"),
                         FontSize = 12.5,
                         HorizontalAlignment = WpfHorizontalAlignment.Center,
@@ -203,7 +190,7 @@ public partial class MainWindow
             Height = 24,
             Background = MediaBrushes.Transparent,
             Cursor = WpfCursors.Hand,
-            Tag = "nodrag:" + todo.Id,
+            Tag = "nodrag",
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(-2, 0, 0, 0),
             Child = new Border
@@ -302,7 +289,7 @@ public partial class MainWindow
             Cursor = WpfCursors.Hand,
             Padding = new Thickness(4, 0, 2, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Tag = "nodrag:" + todo.Id,
+            Tag = "nodrag",
             ToolTip = "删除",
         };
         del.MouseLeftButtonUp += (_, e) =>
@@ -323,24 +310,27 @@ public partial class MainWindow
         grid.Children.Add(titleHost);
         grid.Children.Add(actions);
 
-        var subParts = new List<string>();
-        if (!string.IsNullOrEmpty(todo.DueDate)) subParts.Add(todo.DueDate);
-        if (!string.IsNullOrWhiteSpace(todo.Body))
+        var subtitle = todo.DueDate;
+        var body = todo.Body.AsSpan().Trim();
+        if (!body.IsEmpty)
         {
-            var preview = todo.Body.Replace("\r\n", " ").Replace("\n", " ").Trim();
-            if (preview.Length > 32) preview = preview[..32] + "…";
-            subParts.Add(preview);
+            // CRLF 合并后只需前 32 个字符和一位截断判断。
+            const int limit = 32;
+            var preview = body[..Math.Min(body.Length, 2 * (limit + 1))].ToString()
+                .Replace("\r\n", " ").Replace('\n', ' ');
+            if (preview.Length > limit) preview = preview[..limit] + "…";
+            subtitle = string.IsNullOrEmpty(subtitle) ? preview : $"{subtitle} · {preview}";
         }
-        if (subParts.Count > 0)
+        if (!string.IsNullOrEmpty(subtitle))
         {
             var sub = new TextBlock
             {
-                Text = string.Join(" · ", subParts),
+                Text = subtitle,
                 FontSize = 10.5,
                 Foreground = muted,
                 Margin = new Thickness(6, 1, 6, 0),
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                ToolTip = string.Join(" · ", subParts),
+                ToolTip = subtitle,
             };
             Grid.SetColumn(sub, 1);
             Grid.SetRow(sub, 1);
@@ -355,12 +345,7 @@ public partial class MainWindow
     {
         while (src != null && !ReferenceEquals(src, row))
         {
-            if (src is FrameworkElement fe)
-            {
-                var tag = fe.Tag as string;
-                if (tag != null && tag.StartsWith("nodrag", StringComparison.Ordinal))
-                    return true;
-            }
+            if (src is FrameworkElement { Tag: "nodrag" }) return true;
             src = VisualTreeHelper.GetParent(src)
                   ?? (src is FrameworkElement f ? f.Parent as DependencyObject : null);
         }
@@ -421,94 +406,36 @@ public partial class MainWindow
         };
     }
 
-    private List<Border> GetTodoDragRows()
-    {
-        var rows = new List<Border>();
-        foreach (UIElement child in TodoList.Children)
-        {
-            if (child is Border b && b.Tag is TodoItem t && !t.Done
-                && !ReferenceEquals(b, _todoInsertLine))
-                rows.Add(b);
-        }
-        return rows;
-    }
-
     private void UpdateTodoInsertIndicator(double yInList)
     {
-        var rows = GetTodoDragRows();
-        if (rows.Count == 0 || _todoInsertLine == null) return;
-
-        // 插入下标：落在行上半 → 该行前；下半 → 该行后
-        var insert = rows.Count;
+        if (_todoInsertLine == null || _todoDragRow == null) return;
+        // 未完成项排在最前，直接使用 StackPanel 子项偏移，不为每次鼠标移动构造行列表。
+        var rows = TodoList.Children;
+        var insert = 0;
         for (var i = 0; i < rows.Count; i++)
         {
-            var r = rows[i];
-            var top = r.TranslatePoint(new System.Windows.Point(0, 0), TodoList).Y;
-            var mid = top + r.ActualHeight / 2;
-            if (yInList < mid)
-            {
-                insert = i;
-                break;
-            }
+            if (ReferenceEquals(rows[i], _todoInsertLine)) continue;
+            if (rows[i] is not Border { Tag: TodoItem { Done: false } } row) break;
+            if (yInList < VisualTreeHelper.GetOffset(row).Y + row.ActualHeight / 2) break;
+            insert++;
         }
-
-        // 拖的是自己：插在自己前后等价于不动
-        var from = rows.FindIndex(r => ReferenceEquals(r, _todoDragRow));
-        if (from >= 0 && (insert == from || insert == from + 1))
-        {
-            _todoInsertIndex = from;
-            if (TodoList.Children.Contains(_todoInsertLine))
-                TodoList.Children.Remove(_todoInsertLine);
-            return;
-        }
-
+        var from = rows.IndexOf(_todoDragRow);
+        if (_todoInsertLine.Parent != null && _todoInsertIndex < from) from--;
+        if (insert == from || insert == from + 1) insert = -1;
+        if (_todoInsertIndex == insert) return;
         _todoInsertIndex = insert;
-        if (TodoList.Children.Contains(_todoInsertLine))
-            TodoList.Children.Remove(_todoInsertLine);
-
-        // 插入线放在目标行之前；若目标是「末尾」则加在最后一条未完成行之后
-        var visualIndex = 0;
-        for (var i = 0; i < TodoList.Children.Count; i++)
-        {
-            if (ReferenceEquals(TodoList.Children[i], _todoInsertLine)) continue;
-            if (TodoList.Children[i] is not Border b || b.Tag is not TodoItem t || t.Done)
-                continue;
-            if (visualIndex == insert)
-            {
-                TodoList.Children.Insert(i, _todoInsertLine);
-                return;
-            }
-            visualIndex++;
-        }
-        TodoList.Children.Add(_todoInsertLine);
+        if (_todoInsertLine.Parent != null) rows.Remove(_todoInsertLine);
+        if (insert >= 0) rows.Insert(insert, _todoInsertLine);
     }
 
     private void FinishTodoDrag()
     {
         var dragId = _todoDragId;
         var insert = _todoInsertIndex;
-        var dragRow = _todoDragRow;
-        _todoDragRow = null;
-        if (dragRow != null)
-        {
-            dragRow.Opacity = 1;
-            dragRow.Background = MediaBrushes.Transparent;
-            if (dragRow.IsMouseCaptured) dragRow.ReleaseMouseCapture();
-        }
-        if (_todoInsertLine != null && TodoList.Children.Contains(_todoInsertLine))
-            TodoList.Children.Remove(_todoInsertLine);
-
-        _todoDragId = null;
-        _todoDragging = false;
-        _todoInsertIndex = -1;
-
-        if (string.IsNullOrEmpty(dragId) || insert < 0)
-        {
-            _todoDragSuppressClick = false;
-            return;
-        }
-
-        ApplyTodoReorder(dragId, insert);
+        CancelTodoDrag();
+        if (dragId != null && insert >= 0)
+            ApplyTodoReorder(dragId, insert);
+        _todoDragSuppressClick = true;
         _ = Dispatcher.BeginInvoke(() => { _todoDragSuppressClick = false; }, DispatcherPriority.Input);
     }
 
@@ -522,7 +449,7 @@ public partial class MainWindow
             row.Background = MediaBrushes.Transparent;
             if (row.IsMouseCaptured) row.ReleaseMouseCapture();
         }
-        if (_todoInsertLine != null && TodoList.Children.Contains(_todoInsertLine))
+        if (_todoInsertLine?.Parent != null)
             TodoList.Children.Remove(_todoInsertLine);
         _todoDragId = null;
         _todoDragging = false;
@@ -530,42 +457,20 @@ public partial class MainWindow
         _todoDragSuppressClick = false;
     }
 
-    /// <summary>
-    /// 把 dragId 挪到可见未完成列表的 insert 下标，再合并进全局未完成顺序并写库。
-    /// </summary>
     private void ApplyTodoReorder(string dragId, int insertAmongVisible)
     {
-        var day = _selected.ToString("yyyy-MM-dd");
-        var visible = _store.ListTodos(includeDone: false)
-            .Where(t => !_filterByDay || t.DueDate == day)
-            .Select(t => t.Id)
-            .ToList();
-        if (visible.Count == 0) return;
+        var day = _filterByDay ? _selected.ToString("yyyy-MM-dd") : null;
+        if (_store.MoveTodo(dragId, insertAmongVisible, day) is not int target) return;
 
-        var from = visible.IndexOf(dragId);
-        if (from < 0) return;
-
-        // insert 是「含拖拽行」时的目标缝；先去掉自身再插入
-        var adjusted = insertAmongVisible;
-        if (adjusted > from) adjusted--;
-        adjusted = Math.Clamp(adjusted, 0, visible.Count - 1);
-
-        visible.RemoveAt(from);
-        visible.Insert(adjusted, dragId);
-
-        // 全局未完成：可见子集按新顺序填回原坑位
-        var global = _store.ListTodos(includeDone: false).Select(t => t.Id).ToList();
-        var visibleSet = visible.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var q = new Queue<string>(visible);
-        var merged = global
-            .Select(id => visibleSet.Contains(id) ? q.Dequeue() : id)
-            .ToList();
-        if (q.Count > 0) return; // 数据不一致则放弃
-
-        // 顺序未变则不写库
-        if (merged.SequenceEqual(global, StringComparer.OrdinalIgnoreCase)) return;
-
-        _store.ReorderTodos(merged);
+        // 先移动被拖动的一行。其余行保持挂载，再核对期间可能到达的同步更新。
+        var rows = TodoList.Children;
+        for (var i = 0; i < rows.Count && target < rows.Count; i++)
+        {
+            if (rows[i] is not Border { Tag: TodoItem item } row || item.Id != dragId) continue;
+            rows.RemoveAt(i);
+            rows.Insert(target, row);
+            break;
+        }
         ReloadTodos();
     }
 
@@ -648,8 +553,7 @@ public partial class MainWindow
     private void OpenTodoInNotes(string todoId)
     {
         if (!FlushNoteSave()) return;
-        var todo = _store.GetTodo(todoId);
-        if (todo == null) return;
+        if (_store.FindById(todoId) is not { Deleted: false } todo) return;
 
         _editingTodoId = todoId;
         _tab = TabMode.Note;

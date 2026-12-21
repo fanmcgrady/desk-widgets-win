@@ -1,27 +1,13 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
-using DeskWidgets.Services;
-using DesktopBox;
-using Markdig;
-using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
-using DrawingIcon = System.Drawing.Icon;
 using DrawingPoint = System.Drawing.Point;
 using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
-using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
 using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
@@ -293,14 +279,9 @@ public partial class MainWindow
                 if (when != null && !when()) return;
                 if (activate && _expanded) Activate();
                 // 刚要求聚焦大模型或文件搜索时，不要把焦点收走
-                if (ShouldKeepAgentInputFocus())
+                if (ShouldKeepInputFocus())
                 {
-                    FocusAgentInputCore();
-                    return;
-                }
-                if (ShouldKeepFileInputFocus())
-                {
-                    FocusFileSearchCore();
+                    FocusInputCore();
                     return;
                 }
                 BlurInputFocus();
@@ -676,19 +657,6 @@ public partial class MainWindow
         return true;
     }
 
-    /// <summary>Alt+1..7 / 钩子数字键共用。</summary>
-    private bool TrySwitchTabByNumber(int digit) => digit switch
-    {
-        1 => InvokeTabClick(TabNote_Click),
-        2 => InvokeTabClick(TabTodo_Click),
-        3 => InvokeTabClick(TabMail_Click),
-        4 => InvokeTabClick(TabCyber_Click),
-        5 => InvokeTabClick(TabAgent_Click),
-        6 => InvokeTabClick(TabFile_Click),
-        7 => InvokeTabClick(TabWeread_Click),
-        _ => false,
-    };
-
     private void UpdateTrayHotkeyTip()
     {
         if (_tray == null) return;
@@ -702,152 +670,88 @@ public partial class MainWindow
         _tray.Text = string.Join(" · ", parts);
     }
 
-    private void FocusAgentInputFromHotkey() => OpenInputTab(TabMode.Agent, wake: true);
+    private void FocusAgentInputFromHotkey() => OpenTab(TabMode.Agent, wake: true);
 
-    private void FocusFileSearchFromHotkey() => OpenInputTab(TabMode.File, wake: true);
+    private void FocusFileSearchFromHotkey() => OpenTab(TabMode.File, wake: true);
 
-    private bool ShouldKeepAgentInputFocus() =>
-        _expanded
-        && _tab == TabMode.Agent
-        && DateTime.UtcNow - _agentFocusRequestedUtc < TimeSpan.FromSeconds(2);
+    private DispatcherTimer? _inputFocusTimer;
+    private DateTime _inputFocusUntil;
+    private TabMode _inputFocusTab;
+    private int _inputFocusTicks;
+    private bool _inputFocusBusy;
+    private bool _agentFocusHooked;
 
-    private bool ShouldKeepFileInputFocus() =>
-        _expanded
-        && _tab == TabMode.File
-        && DateTime.UtcNow - _fileFocusRequestedUtc < TimeSpan.FromSeconds(2);
+    private bool ShouldKeepInputFocus() =>
+        _expanded && _tab == _inputFocusTab && DateTime.UtcNow < _inputFocusUntil;
 
-    /// <summary>
-    /// Alt+空格从别的程序唤起时，Activate 拿不到前台；Alt 还按着时菜单态也会把焦点打掉。
-    /// 所以跟大模型一样抢前台，并在松 Alt 后再多补几次。
-    /// </summary>
-    private void FocusFileSearchSoon()
+    private System.Windows.Controls.TextBox FocusTarget =>
+        _inputFocusTab == TabMode.File ? FileSearchBox : AgentInput;
+
+    // 文件搜索和对话框共用一次聚焦请求。Alt 松开、WebView 初始化后可能需要补焦点。
+    private void FocusInputSoon(TabMode tab)
     {
-        _fileFocusRequestedUtc = DateTime.UtcNow;
-        _fileFocusTicks = 8;
-        FocusFileSearchCore();
-        Dispatcher.BeginInvoke(FocusFileSearchCore, DispatcherPriority.Input);
-        Dispatcher.BeginInvoke(FocusFileSearchCore, DispatcherPriority.ContextIdle);
-        Dispatcher.BeginInvoke(FocusFileSearchCore, DispatcherPriority.ApplicationIdle);
-        if (_fileFocusTimer == null)
+        _inputFocusTab = tab;
+        _inputFocusUntil = DateTime.UtcNow.AddSeconds(2);
+        _inputFocusTicks = tab == TabMode.File ? 8 : 4;
+        if (tab == TabMode.Agent && !_agentFocusHooked)
         {
-            _fileFocusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(80) };
-            _fileFocusTimer.Tick += (_, _) =>
+            _agentFocusHooked = true;
+            AgentTimeline.Focusable = false;
+            KeyboardNavigation.SetIsTabStop(AgentTimeline, false);
+            AgentTimeline.PreviewGotKeyboardFocus += WebView_PreviewGotKeyboardFocus;
+        }
+        FocusInputCore();
+        Dispatcher.BeginInvoke(FocusInputCore, DispatcherPriority.Input);
+        Dispatcher.BeginInvoke(FocusInputCore, DispatcherPriority.ContextIdle);
+        Dispatcher.BeginInvoke(FocusInputCore, DispatcherPriority.ApplicationIdle);
+        if (_inputFocusTimer == null)
+        {
+            _inputFocusTimer = new DispatcherTimer();
+            _inputFocusTimer.Tick += (_, _) =>
             {
-                if (!ShouldKeepFileInputFocus())
+                var waitingForAlt = _inputFocusTab == TabMode.File && IsAltDown();
+                if (!ShouldKeepInputFocus() ||
+                    (!waitingForAlt && (FocusTarget.IsKeyboardFocused || --_inputFocusTicks <= 0)))
                 {
-                    _fileFocusTimer.Stop();
+                    _inputFocusTimer.Stop();
                     return;
                 }
-                // Alt 还按着时焦点经常粘不住，松手后再放
-                if (IsAltDown())
-                {
-                    FocusFileSearchCore();
-                    return;
-                }
-                if (FileSearchBox.IsKeyboardFocused || --_fileFocusTicks <= 0)
-                {
-                    _fileFocusTimer?.Stop();
-                    return;
-                }
-                FocusFileSearchCore();
+                FocusInputCore();
             };
         }
-        _fileFocusTimer.Stop();
-        _fileFocusTimer.Start();
-    }
-
-    private void FocusFileSearchCore()
-    {
-        if (!ShouldKeepFileInputFocus() || _fileFocusBusy) return;
-        _fileFocusBusy = true;
-        try
-        {
-            ForceOurWindowForeground();
-            FileSearchBox.Focusable = true;
-            FocusManager.SetFocusedElement(this, FileSearchBox);
-            Keyboard.Focus(FileSearchBox);
-            FileSearchBox.Focus();
-            var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd != IntPtr.Zero)
-                SetFocus(hwnd);
-            Keyboard.Focus(FileSearchBox);
-            if (!FileSearchBox.IsKeyboardFocused)
-                FileSearchBox.Focus();
-        }
-        catch { /* ignore */ }
-        finally
-        {
-            _fileFocusBusy = false;
-        }
-    }
-
-    /// <summary>WebView 子窗会在页签切过来之后把键盘焦点抢走，所以多补几次。</summary>
-    private void FocusAgentInputSoon()
-    {
-        _agentFocusRequestedUtc = DateTime.UtcNow;
-        _agentFocusTicks = 4;
-        EnsureAgentFocusHooks();
-        FocusAgentInputCore();
-        Dispatcher.BeginInvoke(FocusAgentInputCore, DispatcherPriority.Input);
-        Dispatcher.BeginInvoke(FocusAgentInputCore, DispatcherPriority.ContextIdle);
-        Dispatcher.BeginInvoke(FocusAgentInputCore, DispatcherPriority.ApplicationIdle);
-        if (_agentFocusTimer == null)
-        {
-            _agentFocusTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
-            _agentFocusTimer.Tick += (_, _) =>
-            {
-                if (!ShouldKeepAgentInputFocus() || AgentInput.IsKeyboardFocused || --_agentFocusTicks <= 0)
-                {
-                    _agentFocusTimer?.Stop();
-                    return;
-                }
-                FocusAgentInputCore();
-            };
-        }
-        _agentFocusTimer.Stop();
-        _agentFocusTimer.Start();
-    }
-
-    private void EnsureAgentFocusHooks()
-    {
-        if (_agentFocusHooked) return;
-        _agentFocusHooked = true;
-        AgentTimeline.Focusable = false;
-        KeyboardNavigation.SetIsTabStop(AgentTimeline, false);
-        AgentTimeline.PreviewGotKeyboardFocus += WebView_PreviewGotKeyboardFocus;
+        _inputFocusTimer.Stop();
+        _inputFocusTimer.Interval = TimeSpan.FromMilliseconds(tab == TabMode.File ? 80 : 100);
+        _inputFocusTimer.Start();
     }
 
     private void WebView_PreviewGotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
-        if (!ShouldKeepAgentInputFocus()) return;
+        if (_tab != TabMode.Agent || !ShouldKeepInputFocus()) return;
         e.Handled = true;
-        Dispatcher.BeginInvoke(FocusAgentInputCore, DispatcherPriority.Input);
+        Dispatcher.BeginInvoke(FocusInputCore, DispatcherPriority.Input);
     }
 
-    private void FocusAgentInputCore()
+    private void FocusInputCore()
     {
-        if (!ShouldKeepAgentInputFocus() || _agentFocusBusy) return;
-        _agentFocusBusy = true;
+        if (!ShouldKeepInputFocus() || _inputFocusBusy) return;
+        var target = FocusTarget;
+        if (target.IsKeyboardFocused && IsOurWindowForeground()) return;
+        _inputFocusBusy = true;
         try
         {
             ForceOurWindowForeground();
-            AgentInput.Focusable = true;
-            FocusManager.SetFocusedElement(this, AgentInput);
-            Keyboard.Focus(AgentInput);
-            AgentInput.Focus();
+            target.Focusable = true;
+            FocusManager.SetFocusedElement(this, target);
+            Keyboard.Focus(target);
+            target.Focus();
             var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd != IntPtr.Zero)
-                SetFocus(hwnd);
-            // SetFocus 会同步触发 WM_SETFOCUS，可能把焦点写回 WebView，再放一次
-            Keyboard.Focus(AgentInput);
-            if (!AgentInput.IsKeyboardFocused)
-                AgentInput.Focus();
+            if (hwnd != IntPtr.Zero) SetFocus(hwnd);
+            // WM_SETFOCUS 可能把焦点写回 WebView。
+            Keyboard.Focus(target);
+            if (!target.IsKeyboardFocused) target.Focus();
         }
-        catch { /* ignore */ }
-        finally
-        {
-            _agentFocusBusy = false;
-        }
+        catch { /* 窗口可能已失活 */ }
+        finally { _inputFocusBusy = false; }
     }
 
     /// <summary>从别的程序按 Alt+空格 时，普通 Activate 经常拿不到前台，键盘仍留在原窗口。</summary>
@@ -931,10 +835,9 @@ public partial class MainWindow
         UnregisterTabHotkeys();
         UninstallMouseHook();
         _expanded = false;
-        _agentFocusTimer?.Stop();
-        _fileFocusTimer?.Stop();
+        _inputFocusTimer?.Stop();
+        _inputFocusUntil = DateTime.MinValue;
         _filePickAfterSearch = null;
-        _agentFocusRequestedUtc = _fileFocusRequestedUtc = DateTime.MinValue;
         _pinned = false;
         _inputFocused = false;
         UpdatePinButton();

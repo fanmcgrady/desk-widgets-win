@@ -1,15 +1,12 @@
 using System.IO;
-using System.Text;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace DeskWidgets.Services;
 
-public sealed class AgentSkillInfo
-{
-    public required string Id { get; init; }
-    public required string Summary { get; init; }
-    public required string Path { get; init; }
-}
+public sealed record AgentSkillInfo(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("summary")] string Summary);
 
 /// <summary>扫描 %USERPROFILE%\.cursor\skills 下的 SKILL.md。</summary>
 public static class AgentSkillCatalog
@@ -35,37 +32,15 @@ public static class AgentSkillCatalog
                 var text = File.ReadAllText(skillFile);
                 var id = ExtractName(text) ?? Path.GetFileName(dir);
                 var summary = ShortSummary(ExtractDescription(text), id);
-                list.Add(new AgentSkillInfo
-                {
-                    Id = id,
-                    Summary = summary,
-                    Path = skillFile,
-                });
+                list.Add(new AgentSkillInfo(id, summary));
             }
             catch
             {
-                list.Add(new AgentSkillInfo
-                {
-                    Id = Path.GetFileName(dir),
-                    Summary = Path.GetFileName(dir),
-                    Path = skillFile,
-                });
+                var name = Path.GetFileName(dir);
+                list.Add(new AgentSkillInfo(name, name));
             }
         }
         return list;
-    }
-
-    public static string FormatWelcomeBlock()
-    {
-        var skills = List();
-        if (skills.Count == 0)
-            return "可用 Skills：暂无（目录 " + SkillsRoot + "）";
-
-        var sb = new StringBuilder();
-        sb.AppendLine("可用 Skills（说触发词即可，规则在 ~/.cursor/skills）：");
-        foreach (var s in skills)
-            sb.AppendLine("· " + s.Id + " — " + s.Summary);
-        return sb.ToString().TrimEnd();
     }
 
     private static string? ExtractName(string text)

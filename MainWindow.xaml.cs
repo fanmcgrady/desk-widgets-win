@@ -1,27 +1,15 @@
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
 using DeskWidgets.Services;
 using DesktopBox;
 using Markdig;
-using Microsoft.Web.WebView2.Core;
-using DrawingColor = System.Drawing.Color;
 using DrawingIcon = System.Drawing.Icon;
-using DrawingPoint = System.Drawing.Point;
-using MediaBrush = System.Windows.Media.Brush;
-using MediaBrushes = System.Windows.Media.Brushes;
-using MediaColor = System.Windows.Media.Color;
 using Microsoft.Win32;
-using WpfButton = System.Windows.Controls.Button;
-using WpfCursors = System.Windows.Input.Cursors;
-using WpfHorizontalAlignment = System.Windows.HorizontalAlignment;
 using WinForms = System.Windows.Forms;
 
 namespace DeskWidgets;
@@ -39,7 +27,8 @@ public partial class MainWindow : Window
     /// <summary>贴边需停留多久才展开，减少路过/滚轮时误触。</summary>
     private const int EdgeExpandDwellMs = 70;
 
-    private enum TabMode { Note, Todo, Mail, Agent, Cyber, File, Read }
+    // 值对应 Alt+数字 快捷键。
+    private enum TabMode { Note = 1, Todo = 2, Mail = 3, Cyber = 4, Agent = 5, File = 6, Read = 7 }
     private enum CyberListMode { Hot, Fav, Sources }
 
     private readonly Store _store = new();
@@ -109,17 +98,6 @@ public partial class MainWindow : Window
     private DateTime _lastCtrlTapUtc = DateTime.MinValue;
     private bool _altSpaceHeld;
     private bool _ctrlSpaceHeld;
-    /// <summary>按下 Ctrl+空格 后的一小段时间内，壳层抢焦点要改把焦点放进大模型输入框。</summary>
-    private DateTime _agentFocusRequestedUtc = DateTime.MinValue;
-    private DispatcherTimer? _agentFocusTimer;
-    private int _agentFocusTicks;
-    private bool _agentFocusBusy;
-    private bool _agentFocusHooked;
-    private DateTime _fileFocusRequestedUtc = DateTime.MinValue;
-    private DispatcherTimer? _fileFocusTimer;
-    private int _fileFocusTicks;
-    private bool _fileFocusBusy;
-
     // 全局唤醒：连按两下 Ctrl；消失：Esc；文件：Alt+空格；大模型：Ctrl+空格；展开时 Alt+1..7 用 RegisterHotKey
     private const int HotkeyIdTabBase = 0xD510; // +1..+7
     private const uint ModAlt = 0x0001;
@@ -253,7 +231,6 @@ public partial class MainWindow : Window
         UpdateDueHint();
         UpdateTodoPlaceholder();
         UpdateSyncHint();
-        ReloadNoteList();
         LoadActiveNote();
         UpdateNoteChrome();
         LoadNoteWidthPref();
