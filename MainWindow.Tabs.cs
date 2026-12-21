@@ -43,10 +43,14 @@ public partial class MainWindow
         // 先按目标页宽度定位，再展开，避免打断动画。
         _tab = tab;
         StyleTabs();
-        if (wake && !_expanded) ExpandFromTray(keyboard: true);
+        var opening = wake && !_expanded;
+        if (opening) ExpandFromTray(keyboard: true);
 
         switch (tab)
         {
+            case TabMode.Today:
+                if (_expanded && !opening) RenderToday();
+                break;
             case TabMode.Note:
                 LoadActiveNote();
                 UpdateNoteChrome();
@@ -86,6 +90,15 @@ public partial class MainWindow
 
     private void StyleTabs()
     {
+        TodayPanel.Visibility = _tab == TabMode.Today ? Visibility.Visible : Visibility.Collapsed;
+        HomeButton.Background = _tab == TabMode.Today ? (MediaBrush)FindResource("AccentSoft") : MediaBrushes.Transparent;
+        if (_tab != TabMode.Today)
+        {
+            NewBriefKey.Clear();
+            AssistantSettings.Visibility = Visibility.Collapsed;
+            CloseMemory();
+            CollapseFollowUps();
+        }
         PaintTab(TabNoteBorder, TabNoteText, _tab == TabMode.Note);
         PaintTab(TabTodoBorder, TabTodoText, _tab == TabMode.Todo);
         PaintTab(TabMailBorder, TabMailText, _tab == TabMode.Mail);

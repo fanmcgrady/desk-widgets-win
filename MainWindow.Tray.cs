@@ -48,6 +48,7 @@ public partial class MainWindow
             menu.Items.Add(item);
         }
         AddItem("展开侧栏\t连按两下 Ctrl", (_, _) => Dispatcher.Invoke(WakeFromHotkey));
+        AddItem("今日助理", (_, _) => Dispatcher.Invoke(ShowToday));
         AddItem("文件搜索\tAlt+空格", (_, _) => Dispatcher.Invoke(FocusFileSearchFromHotkey));
         AddItem("大模型输入\tCtrl+空格", (_, _) => Dispatcher.Invoke(FocusAgentInputFromHotkey));
         AddItem("收起侧栏", (_, _) => Dispatcher.Invoke(Collapse));
@@ -322,6 +323,7 @@ public partial class MainWindow
         SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _edgeTimer.Stop();
         _syncTimer.Stop();
+        StopAssistant();
         StopWebCacheTimers();
         if (_displayDebounce != null)
         {

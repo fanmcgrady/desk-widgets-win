@@ -72,7 +72,7 @@ public partial class StatsAppBarWindow
             return;
 
         if (MusicContent.Visibility == Visibility.Visible ||
-            (NoticeBadgeText.Text == "已复制" && NoticeBadge.Visibility == Visibility.Visible))
+            _clipboardPreviewActive)
         {
             if (_pendingQuotaNotice is not { } pending || alert.Used >= pending.Used)
                 _pendingQuotaNotice = alert;

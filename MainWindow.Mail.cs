@@ -55,6 +55,7 @@ public partial class MainWindow
     private void ResetMailMessages()
     {
         _mailCache.Clear();
+        InvalidateFollowUps();
         _mailCacheInbox = null;
         _mailCacheAtUtc = DateTime.MinValue;
         MailList.Items.Clear();
@@ -346,6 +347,7 @@ public partial class MainWindow
 
             _mailCacheInbox = snapshot.Identity;
             _mailCache = snapshot.Messages.ToList();
+            InvalidateFollowUps();
             _mailCacheAtUtc = DateTime.UtcNow;
             RenderMailList(_mailCache);
             SetMailStatus(FormatMailListStatus(_mailCache, fromCache: false));
@@ -492,6 +494,7 @@ public partial class MainWindow
                 if (!old.IsRead)
                 {
                     _mailCache[i] = old with { IsRead = true };
+                    InvalidateFollowUps();
                     if (_mailUnread > 0) UpdateMailBadges(_mailUnread - 1);
                 }
                 break;
@@ -963,6 +966,7 @@ public partial class MainWindow
             if (_mail.Account != detail.Key.Inbox.Account)
                 return;
             _mailCache.RemoveAll(m => m.Key == detail.Key);
+            InvalidateFollowUps();
             _mailCurrent = null;
             if (wasUnread && _mailUnread > 0)
                 UpdateMailBadges(_mailUnread - 1);

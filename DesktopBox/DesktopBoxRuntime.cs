@@ -187,6 +187,9 @@ public static class DesktopBoxRuntime
         _autoSort?.SetRuntimeEnabled(enabled);
     }
 
+    internal static bool ShowReminder(string text, Action open) =>
+        !IsPaused && _main?.ShowReminder(text, open) == true;
+
     public static void PreviewZones() => _main?.PreviewZones(TimeSpan.Zero);
 
     /// <summary>系统休眠前：停底栏采样。</summary>

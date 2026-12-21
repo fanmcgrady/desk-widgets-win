@@ -232,6 +232,7 @@ public partial class MainWindow
     private void Expand(bool keyboard = false, bool activate = true)
     {
         _expanded = true;
+        if (_tab == TabMode.Today) RenderToday();
         InstallMouseHook();
         _edgeLeaveSince = null;
         AnimateDock(expanded: true, keyboard);
@@ -835,6 +836,10 @@ public partial class MainWindow
         UnregisterTabHotkeys();
         UninstallMouseHook();
         _expanded = false;
+        NewBriefKey.Clear();
+        AssistantSettings.Visibility = Visibility.Collapsed;
+        CloseMemory();
+        CollapseFollowUps();
         _inputFocusTimer?.Stop();
         _inputFocusUntil = DateTime.MinValue;
         _filePickAfterSearch = null;

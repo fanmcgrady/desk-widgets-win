@@ -52,6 +52,7 @@ public partial class MainWindow
                 // 首次启用单文档时只迁移最近一条旧笔记。
                 backup = _store.LatestNote() is { } old ? _notes.Read(old.Id) ?? old.Body : "";
                 _store.SaveNote(ScratchNoteId, backup);
+                InvalidateFollowUps();
             }
             var file = _notes.Read(ScratchNoteId);
             SetNoteText(file ?? backup);
@@ -264,6 +265,7 @@ public partial class MainWindow
             else
             {
                 _store.SaveNote(fileId, body);
+                InvalidateFollowUps();
             }
 
             _noteDirty = false;

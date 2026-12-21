@@ -484,19 +484,36 @@ public partial class StatsAppBarWindow : Window
         return IntPtr.Zero;
     }
 
+    private Action? _openReminder;
+
+    internal bool ShowReminder(string text, Action open)
+    {
+        if (_closing || !IsVisible) return false;
+        _openReminder = open;
+        ShowCapsuleNotice("提醒", text, 12);
+        StatsBorder.Cursor = System.Windows.Input.Cursors.Hand;
+        SetNoticePreviewLayout(true);
+        return true;
+    }
+
     private void OnClipboardChanged(object? sender, ClipboardNotice notice)
     {
-        var preview = notice.Preview?.Trim() ?? "";
+        if (_openReminder == null)
+            ShowCapsuleNotice("已复制", notice.Preview?.Trim() ?? "", 5);
+    }
+
+    private void ShowCapsuleNotice(string badge, string preview, int seconds)
+    {
         _clipboardPreviewActive = true;
         CloseDetail();
         UpdateCapsuleView();
         NoticeBadge.Visibility = Visibility.Visible;
         NoticeBadge.Background = NoticeBadgeGreen;
-        NoticeBadgeText.Text = "已复制";
+        NoticeBadgeText.Text = badge;
         NoticeText.Text = preview;
-        NoticeText.ToolTip = string.IsNullOrEmpty(preview) ? "已复制" : preview;
+        NoticeText.ToolTip = string.IsNullOrEmpty(preview) ? badge : preview;
         NoticeText.Foreground = NoticeFlashFg;
-        PlayNotice(NoticeFlashBg, 5, fadeIn: false);
+        PlayNotice(NoticeFlashBg, seconds, fadeIn: false);
     }
 
     private void PlayNotice(System.Windows.Media.Color background, double seconds, bool fadeIn = true)
@@ -538,6 +555,7 @@ public partial class StatsAppBarWindow : Window
     {
         _noticeTimeout.Stop();
         _noticeStory?.Stop();
+        _openReminder = null;
         _clipboardPreviewActive = false;
         SetNoticePreviewLayout(false);
         NoticeBadge.Visibility = Visibility.Collapsed;
@@ -646,6 +664,13 @@ public partial class StatsAppBarWindow : Window
 
     private void OnStatsClicked(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
+        if (_openReminder is { } open)
+        {
+            e.Handled = true;
+            ClearNotice();
+            Dispatcher.BeginInvoke(open);
+            return;
+        }
         if (_clipboardPreviewActive || MusicContent.Visibility == Visibility.Visible)
             return;
 

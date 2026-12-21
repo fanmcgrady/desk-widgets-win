@@ -115,6 +115,7 @@ public partial class MainWindow
         {
             _syncing = false;
             UpdateSyncHint();
+            if (_assistantReady) CheckAssistant();
         }
     }
 
@@ -164,6 +165,7 @@ public partial class MainWindow
         {
             _syncing = false;
             UpdateSyncHint();
+            if (_assistantReady) CheckAssistant();
         }
     }
 }

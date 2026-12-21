@@ -28,7 +28,7 @@ public partial class MainWindow : Window
     private const int EdgeExpandDwellMs = 70;
 
     // 值对应 Alt+数字 快捷键。
-    private enum TabMode { Note = 1, Todo = 2, Mail = 3, Cyber = 4, Agent = 5, File = 6, Read = 7 }
+    private enum TabMode { Today = 0, Note = 1, Todo = 2, Mail = 3, Cyber = 4, Agent = 5, File = 6, Read = 7 }
     private enum CyberListMode { Hot, Fav, Sources }
 
     private readonly Store _store = new();
@@ -156,7 +156,7 @@ public partial class MainWindow : Window
     private int _year;
     private int _month;
     private DateTime _selected;
-    private TabMode _tab = TabMode.Note;
+    private TabMode _tab = TabMode.Today;
     private bool _showDone;
     private bool _filterByDay;
     private bool _inputFocused;
@@ -231,7 +231,6 @@ public partial class MainWindow : Window
         UpdateDueHint();
         UpdateTodoPlaceholder();
         UpdateSyncHint();
-        LoadActiveNote();
         UpdateNoteChrome();
         LoadNoteWidthPref();
         UpdateNoteWidthButton();
@@ -272,7 +271,7 @@ public partial class MainWindow : Window
 
         StartupWatchWindow.ShowIfFreshBoot();
 
-        // 启动后不再预拉邮件未读/网安，等用户进页再请求
+        Dispatcher.BeginInvoke(StartAssistant, DispatcherPriority.ApplicationIdle);
     }
 
     private void OnDisplaySettingsChanged(object? sender, EventArgs e)
@@ -305,6 +304,7 @@ public partial class MainWindow : Window
     private void EnterPowerSuspend()
     {
         _powerSuspended = true;
+        _assistantClock.Stop();
         _powerResumeTimer?.Stop();
         try
         {
@@ -349,6 +349,7 @@ public partial class MainWindow : Window
             _edgeTimer.Start();
             _syncTimer.IsEnabled = _sync.HasClientId;
             DesktopBoxRuntime.NotifyPowerResume();
+            CheckAssistant();
         }
         catch
         {

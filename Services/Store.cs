@@ -16,7 +16,7 @@ public sealed class TodoItem
     public bool Deleted { get; set; }
 }
 
-public sealed class Store
+public sealed partial class Store
 {
     private readonly string _dbPath;
 

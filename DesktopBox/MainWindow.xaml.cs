@@ -116,6 +116,9 @@ public partial class MainWindow : Window
             z.DisposeService();
     }
 
+    internal bool ShowReminder(string text, Action open) =>
+        !_closing && !_paused && _statsBar?.ShowReminder(text, open) == true;
+
     private void EnsureStatsBar()
     {
         if (_closing)

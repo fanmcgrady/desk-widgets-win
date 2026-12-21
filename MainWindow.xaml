@@ -193,13 +193,15 @@
       </DockPanel.RenderTransform>
       <!-- 顶栏标题 -->
       <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" LastChildFill="False">
-        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="HomeButton" Click="Home_Click" ToolTip="返回今日助理" Padding="3,3">
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
           <materialDesign:PackIcon Kind="ViewDashboard" Width="20" Height="20"
                                    Foreground="{StaticResource Accent}"
                                    VerticalAlignment="Center" Margin="0,0,8,0"/>
-          <TextBlock Text="工作区" FontSize="15" FontWeight="SemiBold"
+          <TextBlock Text="今日" FontSize="15" FontWeight="SemiBold"
                      Foreground="{StaticResource Fg}" VerticalAlignment="Center"/>
-        </StackPanel>
+          </StackPanel>
+        </Button>
         <Button x:Name="BtnPin" DockPanel.Dock="Right" Click="BtnPin_Click"
                 Padding="6,4" Margin="4,0,0,0" VerticalAlignment="Center"
                 ToolTip="钉子：固定展开、不自动收起（F1）">
@@ -306,6 +308,133 @@
       </Border>
 
       <Grid>
+        <!-- 今日共用现有顶栏入口，原七个页签的宽度和快捷键保持不变。 -->
+        <DockPanel x:Name="TodayPanel" Visibility="Collapsed">
+          <Border DockPanel.Dock="Bottom" Background="{StaticResource Panel}" CornerRadius="8" Padding="9"
+                  BorderBrush="{StaticResource Line}" BorderThickness="1" Margin="0,8,0,0">
+            <StackPanel>
+              <TextBlock x:Name="PlanHint" Text="试试「明天下午三点提醒我打电话」或「记住：上午写报告」" Foreground="{StaticResource Muted}"
+                         FontSize="11.5" TextWrapping="Wrap" Margin="0,0,0,7"/>
+              <DockPanel>
+                <Button x:Name="PlanButton" DockPanel.Dock="Right" Content="识别" Style="{StaticResource PrimaryBtn}"
+                        Padding="9,0" Click="Plan_Click" Margin="6,0,0,0"/>
+                <Border Background="{StaticResource Bg}" CornerRadius="5" Padding="7,0">
+                  <Grid>
+                  <TextBlock x:Name="PlanPlaceholder" Text="写一件事或一个提醒…" IsHitTestVisible="False"
+                             Foreground="{StaticResource Muted}" FontSize="12"/>
+                  <TextBox x:Name="PlanInput" Style="{StaticResource PlainInput}" Height="30" MaxLength="180"
+                         AutomationProperties.Name="告诉助理一件事" ToolTip="输入待办或提醒，按回车识别，再次回车确认"
+                         KeyDown="Plan_KeyDown" TextChanged="Plan_Changed"
+                         GotKeyboardFocus="Input_GotFocus" LostKeyboardFocus="Input_LostFocus"/>
+                  </Grid>
+                </Border>
+              </DockPanel>
+            </StackPanel>
+          </Border>
+          <ScrollViewer x:Name="TodayScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel>
+              <DockPanel Margin="1,0,1,8">
+                <Button DockPanel.Dock="Right" Content="助理设置" Foreground="{StaticResource Muted}" Click="Options_Click"/>
+                <Button DockPanel.Dock="Right" Content="记忆" Margin="0,0,4,0" Foreground="{StaticResource Muted}" Click="Memory_Click"/>
+                <TextBlock x:Name="TodayDate" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+              </DockPanel>
+              <Border x:Name="MemoryPanel" Visibility="Collapsed" CornerRadius="8" Padding="11" Margin="0,0,0,9"
+                      Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1">
+                <StackPanel>
+                  <TextBlock Text="长期记忆" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+                  <TextBlock Text="关注词 · 匹配的待办优先显示" Margin="0,9,0,4" FontSize="11.5" Foreground="{StaticResource Muted}"/>
+                  <TextBox x:Name="MemoryFocus" AutomationProperties.Name="关注词" Style="{StaticResource PlainInput}"
+                           Background="{StaticResource Bg}" Padding="6,4" MaxLength="32" Height="28" IsUndoEnabled="False"
+                           GotKeyboardFocus="Input_GotFocus" LostKeyboardFocus="Input_LostFocus"/>
+                  <TextBlock Text="偏好和目标 · 例如上午优先写报告" Margin="0,8,0,4" FontSize="11.5" Foreground="{StaticResource Muted}"/>
+                  <TextBox x:Name="MemoryNotes" AutomationProperties.Name="偏好和目标" Style="{StaticResource PlainInput}"
+                           AcceptsReturn="True" TextWrapping="Wrap" Height="71" MaxLength="500"
+                           Padding="6,4" Background="{StaticResource Bg}" VerticalScrollBarVisibility="Auto" IsUndoEnabled="False"
+                           GotKeyboardFocus="Input_GotFocus" LostKeyboardFocus="Input_LostFocus"/>
+                  <CheckBox x:Name="ShareMemory" Content="允许 HiOK 分析以上两段文字" Margin="0,9,0,0"/>
+                  <CheckBox x:Name="LearnProgress" Content="记住近 30 天进度，向 AI 提供统计" Margin="0,6,0,0"/>
+                  <TextBlock x:Name="MemoryStatus" FontSize="11" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="0,6,0,9"/>
+                  <DockPanel>
+                    <Button x:Name="ForgetButton" DockPanel.Dock="Left" Content="清空记忆" Click="Forget_Click" Margin="0,0,12,0"
+                            Foreground="{StaticResource Muted}"/>
+                    <Button x:Name="SaveMemoryButton" Content="保存记忆" Click="SaveMemory_Click" Style="{StaticResource PrimaryBtn}"/>
+                  </DockPanel>
+                </StackPanel>
+              </Border>
+              <Border x:Name="AssistantSettings" Visibility="Collapsed" CornerRadius="8" Padding="10" Margin="0,0,0,9"
+                      Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1">
+                <StackPanel>
+                  <TextBlock Text="HiOK  ·  DeepSeek Flash" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+                  <CheckBox x:Name="AutomaticBrief" Content="每天 08:30 自动生成简报" Margin="0,9,0,0"/>
+                  <CheckBox x:Name="ExtraAnalysis" Content="13:30 午间检查和 18:00 晚间复盘"
+                            IsEnabled="{Binding IsChecked, ElementName=AutomaticBrief}" Margin="0,6,0,0"/>
+                  <CheckBox x:Name="ShareTitles" Content="允许发送待办和提醒标题" Margin="0,6,0,0"/>
+                  <CheckBox x:Name="QuietHours" Content="22:00 至 08:00 静音，早上补提醒" Margin="0,6,0,0"/>
+                  <CheckBox x:Name="LocalFollowUps" Content="本机识别笔记和未读邮件跟进项" Margin="0,6,0,0"
+                            ToolTip="只看带待办标记的笔记行和已缓存的未读邮件主题，不上传、不自动创建事项"/>
+                  <TextBlock Text="每天最多自动分析 3 次。开启标题后，待办和提醒最多各发 6 条及日期或时间。记忆分享在「记忆」中设置。"
+                             FontSize="11" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,7"/>
+                  <TextBlock x:Name="KeyStatus" FontSize="11" Foreground="{StaticResource Muted}"/>
+                  <PasswordBox x:Name="NewBriefKey" Margin="0,3,0,8" Height="30"
+                               GotKeyboardFocus="Input_GotFocus" LostKeyboardFocus="Input_LostFocus"
+                               AutomationProperties.Name="更换 HiOK 密钥"/>
+                  <Button Content="保存设置" Style="{StaticResource WhiteBtn}" Click="SaveOptions_Click"/>
+                </StackPanel>
+              </Border>
+              <Border CornerRadius="9" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
+                      BorderThickness="1" Padding="12,10">
+                <StackPanel>
+                  <DockPanel>
+                    <Button x:Name="BriefButton" DockPanel.Dock="Right" Content="生成简报" Click="Brief_Click"
+                            Foreground="{StaticResource Accent}" FontSize="11.5"/>
+                    <TextBlock x:Name="BriefLabel" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
+                  </DockPanel>
+                  <TextBlock x:Name="BriefText" TextWrapping="Wrap" FontSize="13" LineHeight="21"
+                             Foreground="{StaticResource Fg}" Margin="0,4,0,9"/>
+                  <TextBlock x:Name="TodayProgress" FontSize="11.5" Foreground="{StaticResource Muted}"/>
+                  <Border Background="{StaticResource Line}" CornerRadius="2" Height="4" Margin="0,7,0,1">
+                    <Border Background="{StaticResource Accent}" CornerRadius="2">
+                      <Border.RenderTransform><ScaleTransform x:Name="TodayRatio" ScaleX="0"/></Border.RenderTransform>
+                    </Border>
+                  </Border>
+                </StackPanel>
+              </Border>
+              <StackPanel x:Name="FollowPanel" Visibility="Collapsed" Margin="1,8,1,0">
+                <DockPanel>
+                  <Button x:Name="NextFollow" DockPanel.Dock="Right" Content="下一条 ›" Click="NextFollow_Click"
+                          Foreground="{StaticResource Muted}" FontSize="11.5"/>
+                  <Button x:Name="FollowToggle" Click="ToggleFollow_Click" HorizontalAlignment="Left"
+                          FontSize="12" Foreground="{StaticResource Accent}" ToolTip="查看本机识别的事项，确认后才会保存"/>
+                </DockPanel>
+                <StackPanel x:Name="FollowDetails" Visibility="Collapsed" Margin="0,3,0,0">
+                  <TextBlock x:Name="FollowText" Foreground="{StaticResource Fg}" FontSize="12.5" TextWrapping="Wrap"/>
+                  <DockPanel Margin="0,4,0,0">
+                    <Button DockPanel.Dock="Right" Content="安排" Click="PreviewFollow_Click" ToolTip="在输入框中预览，确认后保存"
+                            Foreground="{StaticResource Accent}" FontSize="12"/>
+                    <Button DockPanel.Dock="Right" Content="忽略" Click="IgnoreFollow_Click" Margin="0,0,10,0"
+                            Foreground="{StaticResource Muted}" FontSize="12"/>
+                    <TextBlock x:Name="FollowSource" Foreground="{StaticResource Muted}" FontSize="11"/>
+                  </DockPanel>
+                </StackPanel>
+              </StackPanel>
+              <DockPanel Margin="1,14,1,5">
+                <Button DockPanel.Dock="Right" Content="全部待办  ›" Foreground="{StaticResource Accent}"
+                        FontSize="11.5" Click="AllTasks_Click"/>
+                <TextBlock Text="优先处理" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+              </DockPanel>
+              <StackPanel x:Name="TodayTasks"/>
+              <DockPanel Margin="1,14,1,6">
+                <Button DockPanel.Dock="Right" Content="＋ 提醒" Foreground="{StaticResource Accent}"
+                        FontSize="11.5" Click="NewReminder_Click"/>
+                <TextBlock Text="本机提醒" FontSize="13" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+              </DockPanel>
+              <StackPanel x:Name="TodayReminders"/>
+              <Button x:Name="ShowReminders" Visibility="Collapsed" Foreground="{StaticResource Accent}"
+                      Click="ShowReminders_Click" Margin="0,6"/>
+            </StackPanel>
+          </ScrollViewer>
+        </DockPanel>
+
         <!-- 待办 -->
         <DockPanel x:Name="TodoPanel" Visibility="Collapsed">
           <Border DockPanel.Dock="Bottom" Background="{StaticResource Panel}" CornerRadius="8" Padding="8"
